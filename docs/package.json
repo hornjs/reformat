@@ -1,0 +1,12 @@
+{
+  "name": "docs",
+  "private": true,
+  "scripts": {
+    "dev": "nudocs dev",
+    "build": "nudocs build"
+  },
+  "devDependencies": {
+    "nudocs": "latest",
+    "nuxt": "4.4.2"
+  }
+}

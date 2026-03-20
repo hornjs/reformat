@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://unpkg.com/nudocs/schema/config.json
+
+name: "Reformat"
+shortDescription: "A tree-sitter based multi-language formatter."
+description: "Reformat 是一个基于 tree-sitter 和 CST 的多语言代码格式化器。"
+github: "hornjs/reformat"
+url: "https://reformat.example.com"
+# redirects:
+#   "/from": "/to"
+# automd: true
+landing:
+  heroLinks:
+    primary:
+      to: "/guide"
+    secondary:
+      to: "https://github.com/hornjs/reformat"

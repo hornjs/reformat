@@ -5,7 +5,8 @@
   "description": "Cross-runtime npm launcher for the native Reformat CLI.",
   "scripts": {
     "stage:native": "node ./scripts/stage-native.mjs",
-    "check": "node --check ./cli.mjs && node --check ./scripts/stage-native.mjs"
+    "check": "node --check ./cli.mjs && node --check ./scripts/stage-native.mjs && node --check ./scripts/test.mjs",
+    "test": "node ./scripts/test.mjs"
   },
   "files": [
     "cli.mjs",

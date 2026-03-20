@@ -1,10 +1,4 @@
 {
-  "name": "reformat",
-  "version": "0.0.1",
-  "keywords": [
-    "formatter",
-    "tree-sitter"
-  ],
   "config": {
     "indent": 2,
     "max_width": 80
@@ -13,16 +7,22 @@
     "tree-sitter": "0.22",
     "tree-sitter-json": "0.21"
   },
-  "empty_obj": {},
   "empty_arr": [],
-  "single": [
-    42
+  "empty_obj": {},
+  "keywords": [
+    "formatter",
+    "tree-sitter"
   ],
+  "name": "reformat",
   "nested": {
     "a": {
       "b": {
         "c": true
       }
     }
-  }
+  },
+  "single": [
+    42
+  ],
+  "version": "0.0.1"
 }

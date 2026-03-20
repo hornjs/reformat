@@ -1,0 +1,10 @@
+[package]
+name = "reformat-formatter"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+reformat-api = { path = "../reformat-api" }
+serde_json.workspace = true

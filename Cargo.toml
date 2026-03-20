@@ -1,21 +1,25 @@
 [workspace]
 members = [
     "crates/reformat",
-    "crates/reformat-lang-xml",
-    "crates/reformat-core",
-    "crates/reformat-lang-ecma",
-    "crates/reformat-lang-javascript",
-    "crates/reformat-lang-typescript",
-    "crates/reformat-lang-json",
-    "crates/reformat-lang-css",
-    "crates/reformat-lang-scss",
-    "crates/reformat-lang-less",
-    "crates/reformat-lang-html",
-    "crates/reformat-lang-vue",
-    "crates/reformat-lang-yaml",
-    "crates/reformat-lang-toml",
-    "crates/reformat-lang-ini",
-    "crates/reformat-lang-python",
+    "crates/reformat-api",
+    "crates/reformat-config",
+    "crates/reformat-formatter",
+    "crates/reformat-host",
+    "crates/reformat-runtime",
+    "crates/reformat-plugin-ecma",
+    "crates/reformat-plugin-json",
+    "crates/reformat-plugin-vue",
+    "crates/reformat-plugin-yaml",
+    "crates/reformat-plugin-toml",
+    "crates/reformat-plugin-ini",
+    "crates/reformat-plugin-python",
+    "crates/reformat-plugin-html",
+    "crates/reformat-plugin-xml",
+    "crates/reformat-plugin-css",
+    "crates/reformat-plugin-scss",
+    "crates/reformat-plugin-less",
+    "crates/reformat-plugin-javascript",
+    "crates/reformat-plugin-typescript",
 ]
 resolver = "2"
 
@@ -42,3 +46,4 @@ globset = "0.4"
 ignore = "0.4"
 unicode-width = "0.1"
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

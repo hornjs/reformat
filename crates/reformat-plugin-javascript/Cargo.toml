@@ -1,0 +1,18 @@
+[package]
+name = "reformat-plugin-javascript"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+anyhow.workspace = true
+reformat-api = { path = "../reformat-api" }
+reformat-plugin-ecma = { path = "../reformat-plugin-ecma" }
+reformat-formatter = { path = "../reformat-formatter" }
+reformat-runtime = { path = "../reformat-runtime" }
+serde_json.workspace = true
+tree-sitter-javascript.workspace = true

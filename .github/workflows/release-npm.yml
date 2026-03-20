@@ -67,7 +67,7 @@ jobs:
   publish-npm:
     name: Publish npm package
     runs-on: ubuntu-latest
-    needs: build-native
+    needs: [build-native]
 
     steps:
       - name: Checkout

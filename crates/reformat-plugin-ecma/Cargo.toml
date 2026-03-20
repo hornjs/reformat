@@ -1,0 +1,15 @@
+[package]
+name = "reformat-plugin-ecma"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tree-sitter.workspace = true
+reformat-api = { path = "../reformat-api" }
+
+[dev-dependencies]
+tree-sitter-javascript.workspace = true
+tree-sitter-typescript.workspace = true

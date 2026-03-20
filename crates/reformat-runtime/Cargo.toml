@@ -1,0 +1,11 @@
+[package]
+name = "reformat-runtime"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+reformat-api = { path = "../reformat-api" }

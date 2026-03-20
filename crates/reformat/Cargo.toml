@@ -6,23 +6,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
-clap.workspace = true
 anyhow.workspace = true
-reformat-core = { path = "../reformat-core" }
-reformat-lang-javascript = { path = "../reformat-lang-javascript" }
-reformat-lang-typescript = { path = "../reformat-lang-typescript" }
-reformat-lang-json = { path = "../reformat-lang-json" }
-reformat-lang-css = { path = "../reformat-lang-css" }
-reformat-lang-scss = { path = "../reformat-lang-scss" }
-reformat-lang-less = { path = "../reformat-lang-less" }
-reformat-lang-html = { path = "../reformat-lang-html" }
-reformat-lang-xml = { path = "../reformat-lang-xml" }
-reformat-lang-vue = { path = "../reformat-lang-vue" }
-reformat-lang-yaml = { path = "../reformat-lang-yaml" }
-reformat-lang-toml = { path = "../reformat-lang-toml" }
-reformat-lang-ini = { path = "../reformat-lang-ini" }
-reformat-lang-python = { path = "../reformat-lang-python" }
-globset.workspace = true
-ignore.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+reformat-config = { path = "../reformat-config" }
+reformat-host = { path = "../reformat-host" }
 
 [dev-dependencies]
+reformat-api = { path = "../reformat-api" }

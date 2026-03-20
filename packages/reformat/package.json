@@ -1,0 +1,20 @@
+{
+  "name": "reformat",
+  "version": "0.0.1",
+  "type": "module",
+  "description": "Cross-runtime npm launcher for the native Reformat CLI.",
+  "scripts": {
+    "stage:native": "node ./scripts/stage-native.mjs",
+    "check": "node --check ./cli.mjs && node --check ./scripts/stage-native.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "bin/",
+    "scripts/",
+    "README.md"
+  ],
+  "bin": {
+    "reformat": "./cli.mjs"
+  },
+  "license": "MIT"
+}

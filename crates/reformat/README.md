@@ -1,33 +1,15 @@
-# reformat（CLI）
+# reformat
 
-## 概述
+基于 wasm 插件运行时的正式 CLI 入口。
 
-`reformat` 是命令行入口，负责参数解析、文件收集、配置加载、formatter 分发和最终输出。
+当前能力：
 
-## 责任边界
+- 从默认插件目录加载插件
+- 从项目级 `reformat-plugins.json` 清单加载插件
+- 从本地插件目录和本地 wasm 文件加载插件
+- 直接格式化文件、目录或 stdin
+- 按已加载插件 metadata 的扩展名声明自动识别语言并调度执行
+- 对有文件路径的任务按 `.reformat` 继承链加载插件前缀配置
+- 支持 `--show-runtime-config` 输出最终宿主配置和插件配置
 
-- 解析 CLI 参数
-- 按扩展名选择 formatter
-- 收集文件、目录和 glob 结果
-- 遵循 `.gitignore` 与 `.reformatignore`
-- 将语言默认值、`.reformat` 和 CLI 覆盖合并后执行格式化
-
-## 当前支持的输入方式
-
-- 单文件
-- 目录递归
-- glob
-- stdin
-- `--write` 原地写回
-
-## 关键说明
-
-- stdin 模式需要 `--stdin-filepath` 或 `--ext`
-- `--write` 与 stdin 组合时必须提供 `--stdin-filepath`
-- CLI 参数只做覆盖，不定义新的配置语义
-
-## 验证
-
-```bash
-cargo test -p reformat
-```
+当前阶段还没有完全补齐旧 CLI 的 glob 或 ignore 行为，但已经支持目录遍历，并复用了 `.reformat` 的向上查找和 `root = true` 继承语义。

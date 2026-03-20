@@ -1,6 +1,6 @@
 # Reformat
 
-Reformat 是一个基于 tree-sitter 和 CST 的多语言代码格式化器。每种语言都实现独立的 formatter，直接遍历语法树输出格式化结果，而不是先转换到统一 IR。
+Reformat 是一个基于 wasm 插件运行时的多语言代码格式化器。语言能力以 `reformat-plugin-*` crate 形式存在，CLI 负责插件发现、任务调度、配置继承和结果输出。
 
 ## 支持语言
 
@@ -15,11 +15,12 @@ Reformat 是一个基于 tree-sitter 和 CST 的多语言代码格式化器。�
 
 ## 快速开始
 
+先准备本地插件目录或项目级 `reformat-plugins.json`，再运行：
+
 ```bash
-cargo run -p reformat -- testdata/test.js
-cargo run -p reformat -- --write testdata/test.js
-cargo run -p reformat -- --write "src/**/*.ts"
-cat testdata/test.py | cargo run -p reformat -- --stdin --stdin-filepath testdata/test.py
+cargo run -p reformat -- testdata/test.js --plugin-dir ./plugins
+cargo run -p reformat -- --write testdata/test.js --plugin-dir ./plugins
+cat testdata/test.py | cargo run -p reformat -- --stdin --stdin-filepath testdata/test.py --plugin-dir ./plugins
 npx reformat testdata/test.js
 bunx reformat --write testdata/test.js
 deno run -A npm:reformat testdata/test.js
@@ -27,38 +28,44 @@ deno run -A npm:reformat testdata/test.js
 
 ## 最小配置
 
+`.reformat` 继续负责格式化规则继承：
+
 ```ini
 root = true
 
-[*]
+[**/*.json]
 indent_style = space
 indent_size = 2
-end_of_line = lf
-trim_trailing_whitespace = true
-insert_final_newline = true
+json_sort_keys = false
 
-[**/*.ts]
-quote_style = single
-trailing_comma = all
+[**/*.vue]
+vue_block_spacing = true
+```
+
+`reformat-plugins.json` 负责声明插件来源：
+
+```json
+{
+  "plugin_dirs": ["./plugins"]
+}
 ```
 
 ## 关键行为
 
-- 配置文件为 `.reformat`，从目标文件所在目录向上查找
-- `root = true` 可停止继续向上搜索
-- 配置按“远到近”顺序合并，最近配置覆盖更远配置
-- CLI 参数始终覆盖语言默认值和 `.reformat`
-- 批量格式化默认遵循 `.gitignore` 和 `.reformatignore`
+- 插件可从默认目录、额外 `--plugin-dir` 和项目级 `reformat-plugins.json` 加载
+- `.reformat` 仍按“从当前目录向上查找，`root = true` 截断”的方式继承
+- 宿主只解释通用宿主键和插件来源；语言前缀键由对应插件自行消费
+- 当前 CLI 支持文件、目录和 stdin；还没有恢复旧 CLI 的 glob / ignore 行为
 
 ## 常用命令
 
 - 构建 CLI：`cargo build -p reformat`
 - 快速检查：`cargo check`
 - 运行测试：`cargo test --workspace`
-- 单文件格式化：`cargo run -p reformat -- path/to/file.json`
-- 目录格式化：`cargo run -p reformat -- --write src/`
-- glob 格式化：`cargo run -p reformat -- --write "src/**/*.ts"`
-- stdin：`cat file.js | cargo run -p reformat -- --stdin --stdin-filepath path/to/file.js`
+- 单文件格式化：`cargo run -p reformat -- path/to/file.json --plugin-dir ./plugins`
+- 目录格式化：`cargo run -p reformat -- --write src/ --plugin-dir ./plugins`
+- stdin：`cat file.js | cargo run -p reformat -- --stdin --stdin-filepath path/to/file.js --plugin-dir ./plugins`
+- 查看最终运行时配置：`cargo run -p reformat -- --show-runtime-config src/app.vue --plugin-dir ./plugins`
 
 ## 文档
 
@@ -71,4 +78,5 @@ trailing_comma = all
 ## 当前边界
 
 - 语法错误输入会返回错误，不做容错格式化
+- 当前插件来源只支持本地目录和本地 wasm 文件
 - 文档描述以当前实现为准，不把路线图当作已支持能力

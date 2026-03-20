@@ -2,19 +2,14 @@
 
 ## 背景
 
-当前 `reformat` 采用内置语言 crate 的方式实现格式化能力：
+当前 `reformat` 已经采用插件化 workspace 组织：
 
-- `crates/reformat` 负责 CLI、文件收集、配置加载与 formatter 分发
-- `crates/reformat-core` 负责协议和通用配置模型
-- `crates/reformat-lang-*` 负责各语言 formatter
+- `crates/reformat` 负责正式 CLI 入口
+- `crates/reformat-api` 负责 wasm 协议、共享格式化协议和通用配置模型
+- `crates/reformat-plugin-*` 负责各语言插件实现
+- `crates/reformat-*` 负责 API、配置、宿主和运行时基础设施
 
-这套实现已经可用，但语言能力与主仓库强绑定：
-
-- 新语言需要直接进入 workspace
-- npm / bun / deno / Rust CLI 共享的是同一个“大内置集合”
-- 组合语言依赖宿主内建的静态分发逻辑
-
-下一代设计目标是把语言能力迁移为可独立分发的 wasm 插件，同时保留现有实现不变，作为并行演进路径。
+当前阶段的重点已经从“验证插件架构可行性”转到“收敛插件运行时和正式 CLI”。
 
 ## 约束
 
@@ -28,15 +23,14 @@
 ## 目标
 
 - 支持按需加载语言插件
-- 支持本地发现、项目声明和远程下载的插件来源
+- 支持本地发现和项目声明的插件来源
 - 让 Node / Bun / Deno / Rust CLI 共享同一套插件产物
 - 让组合语言通过任务中心编排子任务
 - 为后续并发执行、结果缓存、版本协商和隔离提供稳定基础
 
 ## 非目标
 
-- 本阶段不删除现有 `reformat-lang-*` crate
-- 本阶段不把现有 CLI 默认执行链路切换到插件系统
+- 本阶段不实现远程插件仓库与网络下载
 - 本阶段不实现插件之间的直接通信
 - 本阶段不设计成长期驻留、有内部状态的插件实例
 
@@ -57,17 +51,22 @@
 
 ## 建议的 crate 划分
 
-- `crates/reformat-wasm-api`
+- `crates/reformat-api`
   - 协议定义
   - 序列化结构
   - API 版本常量
-- `crates/reformat-wasm-host`
+- `crates/reformat-host`
   - 插件发现
   - 插件加载
   - 任务中心
   - 调度执行
   - 缓存接口
-- `crates/reformat-wasm-runtime`
+- `crates/reformat-config`
+  - 默认插件目录
+  - 项目清单
+  - 宿主插件来源配置
+  - `.reformat` 继承链与前缀化插件键解析
+- `crates/reformat-runtime`
   - wasm 运行时封装
   - 宿主与 wasm 之间的字节桥接
 - `crates/reformat-plugin-json`
@@ -90,6 +89,29 @@
 - 当前任务输入
 - 与当前任务相关的配置
 - 已完成的子任务结果
+
+任务图层默认通过宿主内容仓库引用文本，而不是在任务之间长期拷贝整段字符串。真正进入 wasm 插件执行边界时，宿主再把对应片段解析成字符串并写入目标插件内存。
+
+项目级格式化配置继续沿用 `.reformat` 的继承模型：
+
+- 从当前文件目录向上查找 `.reformat`
+- 多个配置文件按远到近合并
+- `root = true` 截断继承链
+- section 继续按 glob 命中叠加
+
+在 wasm 路线里，宿主只解释通用宿主配置和配置来源；语言专用配置要求以语言前缀命名，例如 `vue_block_spacing`、`html_quote_style`。这些键由宿主透传，值语义由对应插件自行校验。
+
+当前已经接入的宿主共享键包括：
+
+- `wasm_parallelism`
+- `wasm_timeout_ms`
+- `wasm_cache_dir`
+
+其中：
+
+- `wasm_parallelism` 用于构建任务中心线程池
+- `wasm_timeout_ms` 用于限制单次插件调用执行时间
+- `wasm_cache_dir` 用于宿主缓存根目录
 
 插件只返回三类结果之一：
 
@@ -175,8 +197,16 @@ pub struct FormatTask {
     pub slot: Option<String>,
     pub language: String,
     pub filepath: Option<String>,
-    pub source: String,
+    pub source_ref: ContentRef,
     pub options: serde_json::Value,
+}
+```
+
+```rust
+pub struct ContentRef {
+    pub content_id: u64,
+    pub start: u32,
+    pub end: u32,
 }
 ```
 
@@ -192,11 +222,30 @@ pub struct ChildTaskSpec {
 }
 ```
 
+子任务的最终 `options` 不是简单继承父任务内存状态，而是：
+
+- 宿主先根据 `child.language + child.filepath` 重新解析 `.reformat`
+- 再与 `ChildTaskSpec.options` 合并
+- `ChildTaskSpec.options` 作为更近一层覆盖
+
+这样组合语言在第二阶段 resume 时，看到的是“原始结构 + 子任务实际输出”，而不是父任务第一次拆分时看到的旧文本快照。
+
+## 插件来源与缓存
+
+当前宿主支持三类插件来源：
+
+- 本地插件目录
+- 本地 wasm 文件
+- 项目级 `reformat-plugins.json`
+
+当前阶段只做本地插件加载，不做网络下载和插件仓库。任务结果缓存放在 `wasm_cache_dir/task-results/`，避免把执行缓存和其他宿主文件混在同一层目录。后续如果重新引入远程插件，再单独设计 registry、下载、校验和二进制缓存。
+
 ### 已完成子任务结果
 
 ```rust
 pub struct ChildResult {
     pub slot: String,
+    pub output_ref: ContentRef,
     pub output: FormatOutput,
 }
 ```
@@ -222,8 +271,13 @@ pub struct PluginMetadata {
 }
 
 pub struct PluginRequest {
-    pub task: FormatTask,
+    pub task: ResolvedTask,
     pub child_results: Vec<ChildResult>,
+}
+
+pub struct ResolvedTask {
+    pub task: FormatTask,
+    pub source: String,
 }
 
 pub enum PluginResponse {
@@ -237,6 +291,102 @@ wasm 导出函数可以收敛为：
 
 - `plugin_metadata() -> bytes`
 - `plugin_run(request_bytes) -> response_bytes`
+
+## 内容仓库模型
+
+这套模型分成两层：
+
+- 任务图和缓存图层传递 `ContentRef`
+- wasm 插件执行时仍然接收实际字符串
+
+也就是：
+
+1. 宿主持有完整内容仓库
+2. 父任务、子任务、缓存和结果记录主要传 `content_id + range`
+3. 进入某个具体插件执行前，宿主按 `ContentRef` 取出文本
+4. 宿主把这段文本复制到目标 wasm 实例内存
+
+这样可以避免在任务调度层反复复制大文本，同时不依赖跨插件共享裸指针。
+
+## 调度语义
+
+这套执行模型的核心不是“插件互相调用”，而是：
+
+- 向下 `spawn`
+- 向上 `resume`
+- 全程由宿主调度
+
+也就是：
+
+1. 父插件第一次执行，只负责分析输入和声明子任务
+2. 宿主执行所有子任务
+3. 子任务完成后，宿主再次调用父插件
+4. 父插件第二次执行时，收到原始输入和 `child_results`
+5. 父插件基于子任务结果完成最终组装
+
+### 树形示意
+
+```text
+        a
+       / \
+      b   c
+     / \ / \
+    d  e f  g
+```
+
+第一阶段是向下拆分：
+
+- `a -> b`
+- `a -> c`
+- `b -> d`
+- `b -> e`
+- `c -> f`
+- `c -> g`
+
+第二阶段是结果回填：
+
+- `d -> b`
+- `e -> b`
+- `f -> c`
+- `g -> c`
+- `b -> a`
+- `c -> a`
+
+这里的“`x -> y`”不表示 `x` 直接调用 `y`，而表示：
+
+- `x` 的结果由宿主收集
+- 宿主随后以 `child_results` 的形式恢复执行 `y`
+
+所以更准确的理解是：
+
+- `a --spawn--> b`
+- `a --spawn--> c`
+- `d --result--> b`
+- `e --result--> b`
+- `f --result--> c`
+- `g --result--> c`
+- `b --result--> a`
+- `c --result--> a`
+
+### 状态机含义
+
+对组合插件来说，典型状态变化是：
+
+```text
+Running -> WaitingChildren -> Running -> Completed
+```
+
+对叶子插件来说，通常就是：
+
+```text
+Running -> Completed
+```
+
+这也是为什么插件必须是无状态纯函数：
+
+- 父插件不持有等待中的内部状态
+- 宿主持有 task graph 和中间结果
+- 父插件在第二次执行时，靠 `child_results` 恢复上下文
 
 ## 配置传递
 
@@ -258,6 +408,13 @@ wasm 导出函数可以收敛为：
    - 例如 `~/.reformat/plugins/*.wasm`
 2. 项目级声明
    - 例如项目配置声明依赖哪些插件
+
+当前实现进度：
+
+- 已支持本地目录扫描和自动注册 `.wasm` 插件
+- 已支持项目级 `reformat-plugins.json` 清单
+- 已支持默认插件目录解析
+- 还没有接入缓存目录和远程下载
 3. 远程 registry
    - 用单独 GitHub 仓库托管插件索引和发布产物
 
@@ -363,9 +520,9 @@ GitHub 插件仓库更适合承担：
 
 ### 阶段 1：协议与宿主样板
 
-- 新建 `reformat-wasm-api`
-- 新建 `reformat-wasm-host`
-- 新建 `reformat-wasm-runtime`
+- 新建 `reformat-api`
+- 新建 `reformat-host`
+- 新建 `reformat-runtime`
 - 只实现内存内调用和本地 wasm 加载
 
 ### 阶段 2：叶子插件验证

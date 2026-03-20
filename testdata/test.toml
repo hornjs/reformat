@@ -1,0 +1,27 @@
+# Example TOML config
+title="My Project"
+version  =  "0.1.0"
+
+[package]
+name="reformat"
+edition  =   "2024"
+
+[workspace.dependencies]
+tree-sitter="0.22"
+clap={version="4.0",features=["derive"]}
+
+[[bin]]
+name="reformat"
+path  =  "src/main.rs"
+
+[arrays]
+short=[1,2,3]
+long=["alpha","beta","gamma","delta"]
+empty=[]
+
+[inline]
+data={x=1,y=2,z=3}
+
+# Dotted keys
+server.host="localhost"
+server.port=8080  # default port

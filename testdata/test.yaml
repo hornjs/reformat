@@ -1,0 +1,42 @@
+# Server configuration
+name:  "My App"
+version:  0.1.0
+debug:  true
+
+server:
+  host:  localhost
+  port:  8080
+  ssl:  false
+
+database:
+  primary:
+    host:  db.example.com
+    port:  5432
+  replicas:
+    - host:  replica1.example.com
+      port:  5432
+    - host:  replica2.example.com
+      port:  5432
+
+tags:  [web,  api,  v2]
+config:  {debug:  true,  verbose:  false}
+
+items:
+  - first
+  - second
+  - third
+
+description: |
+  This is a multi-line
+  description of the app
+
+defaults:  &defaults
+  adapter:  postgres
+  pool:  5
+
+production:
+  <<:  *defaults
+  database:  my_app_production
+
+empty_value:
+null_value:  null

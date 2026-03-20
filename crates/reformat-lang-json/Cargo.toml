@@ -1,0 +1,15 @@
+[package]
+name = "reformat-lang-json"
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tree-sitter.workspace = true
+tree-sitter-json.workspace = true
+reformat-core = { path = "../reformat-core" }
+
+[build-dependencies]
+cc = "1.0"

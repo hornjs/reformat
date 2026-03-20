@@ -1,0 +1,2 @@
+@mixin size($w,$h){ width:$w; height:$h; }
+.box { @include size(10px,20px); }

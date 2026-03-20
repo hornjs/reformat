@@ -1,0 +1,28 @@
+{
+  "name": "reformat",
+  "version": "0.0.1",
+  "keywords": [
+    "formatter",
+    "tree-sitter"
+  ],
+  "config": {
+    "indent": 2,
+    "max_width": 80
+  },
+  "dependencies": {
+    "tree-sitter": "0.22",
+    "tree-sitter-json": "0.21"
+  },
+  "empty_obj": {},
+  "empty_arr": [],
+  "single": [
+    42
+  ],
+  "nested": {
+    "a": {
+      "b": {
+        "c": true
+      }
+    }
+  }
+}

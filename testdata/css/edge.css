@@ -1,0 +1,2 @@
+@media screen and (max-width:600px){.a{color:#abc}}
+@supports (display:grid){.grid{display:grid}}

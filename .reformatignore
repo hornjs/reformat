@@ -1,0 +1,6 @@
+# Example ignores for reformat
+/target/
+/node_modules/
+/dist/
+*.min.js
+*.min.css

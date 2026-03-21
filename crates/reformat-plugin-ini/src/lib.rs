@@ -1,11 +1,11 @@
 use anyhow::{Result, anyhow};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, Language, LineEnding};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct IniFormatter;
 
@@ -70,14 +70,14 @@ fn parse_line(line: &str) -> IniLine<'_> {
             let name = &trimmed[1..end];
             return IniLine::Section(name);
         }
-        return IniLine::Invalid(trimmed);
+        return IniLine::Invalid(line);
     }
     if let Some(eq_pos) = trimmed.find('=') {
         let key = trimmed[..eq_pos].trim();
         let value = trimmed[eq_pos + 1..].trim();
         return IniLine::Setting(key, value);
     }
-    IniLine::Invalid(trimmed)
+    IniLine::Invalid(line)
 }
 
 /// A section is a group of lines: an optional section header followed by
@@ -120,6 +120,11 @@ fn group_into_sections<'a>(parsed: &[IniLine<'a>]) -> Vec<Section<'a>> {
 
 impl Formatter for IniFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
+        format_with_mode(source, config, ExecutionMode::Strict)
+    }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
         let nl = resolve_line_ending(config, source.as_bytes());
 
         // Extract INI-specific config with defaults
@@ -147,6 +152,9 @@ impl Formatter for IniFormatter {
         // Check for invalid lines
         for p in &parsed {
             if let IniLine::Invalid(line) = p {
+                if mode == ExecutionMode::Editor {
+                    continue;
+                }
                 return Err(anyhow!("INI contains syntax errors: {:?}", line));
             }
         }
@@ -155,7 +163,12 @@ impl Formatter for IniFormatter {
         let mut sections = group_into_sections(&parsed);
 
         // Sort sections if requested (global section stays first)
-        if sort_sections && sections.len() > 1 {
+        if sort_sections
+            && sections.len() > 1
+            && !sections
+                .iter()
+                .any(|section| section.lines.iter().any(|line| matches!(line, IniLine::Invalid(_))))
+        {
             // The first section is always the global section (name=None).
             // Sort only the named sections (index 1..).
             sections[1..].sort_by(|a, b| {
@@ -168,6 +181,14 @@ impl Formatter for IniFormatter {
         // Sort keys within sections if requested
         if sort_keys {
             for section in &mut sections {
+                if section
+                    .lines
+                    .iter()
+                    .any(|line| matches!(line, IniLine::Invalid(_)))
+                {
+                    continue;
+                }
+
                 // Partition lines into comments-at-top and settings
                 // We keep leading comments in their original position,
                 // and sort only the Setting lines among themselves.
@@ -243,7 +264,11 @@ impl Formatter for IniFormatter {
                         output.push_str(value);
                         output.push_str(nl.as_str());
                     }
-                    _ => {}
+                    IniLine::Invalid(text) => {
+                        output.push_str(text);
+                        output.push_str(nl.as_str());
+                    }
+                    IniLine::Blank | IniLine::Section(_) => {}
                 }
             }
 
@@ -254,7 +279,6 @@ impl Formatter for IniFormatter {
             output.push_str(nl.as_str());
         }
         Ok(output)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -264,12 +288,16 @@ impl Formatter for IniFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reformat_api::formatter::FormatConfig;
+    use reformat_api::{ExecutionMode, formatter::FormatConfig};
 
     fn fmt(input: &str) -> String {
         let f = IniFormatter;
         let config = FormatConfig::default();
         f.format(input, &config).unwrap()
+    }
+
+    fn fmt_editor(input: &str) -> String {
+        format_with_mode(input, &FormatConfig::default(), ExecutionMode::Editor).unwrap()
     }
 
     // --- Simple key-value pairs ---
@@ -374,6 +402,12 @@ mod tests {
         let f = IniFormatter;
         let config = FormatConfig::default();
         assert!(f.format("[invalid section", &config).is_err());
+    }
+
+    #[test]
+    fn test_editor_mode_preserves_invalid_suffix() {
+        let input = "key=value\n[invalid section";
+        assert_eq!(fmt_editor(input), "key = value\n[invalid section\n");
     }
 
     // --- Idempotent ---
@@ -502,7 +536,7 @@ pub fn ini_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match IniFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
@@ -512,7 +546,7 @@ reformat_api::export_plugin!(ini_plugin_metadata, ini_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
-    use reformat_api::{ContentRef, FormatTask, PluginResponse, ResolvedTask};
+    use reformat_api::{ContentRef, ExecutionMode, FormatTask, PluginResponse, ResolvedTask};
 
     use super::*;
 
@@ -533,6 +567,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "ini".into(),
+                    mode: ExecutionMode::Strict,
                     filepath: Some("test.ini".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -551,6 +586,38 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(output.code_utf8().unwrap(), "a=1\n");
+            }
+            PluginResponse::Spawn(_) => panic!("ini plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_prefix_and_preserves_invalid_suffix_in_editor_mode() {
+        let response = ini_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "ini".into(),
+                    mode: ExecutionMode::Editor,
+                    filepath: Some("test.ini".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 18,
+                    },
+                    options: serde_json::json!({}),
+                },
+                source: "key=value\n[broken".into(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "key = value\n[broken\n");
             }
             PluginResponse::Spawn(_) => panic!("ini plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

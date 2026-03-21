@@ -1,12 +1,12 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, IndentStyle, Language, LineEnding};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct JsonFormatter;
 pub struct Json5Formatter;
@@ -71,19 +71,19 @@ fn parse_usize_option(config: &FormatConfig, key: &str) -> Option<usize> {
 
 impl Formatter for JsonFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        format_with_language(source, config, JsonSyntax::Json)
+        format_with_language(source, config, JsonSyntax::Json, ExecutionMode::Strict)
     }
 }
 
 impl Formatter for Json5Formatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        format_with_language(source, config, JsonSyntax::Json5)
+        format_with_language(source, config, JsonSyntax::Json5, ExecutionMode::Strict)
     }
 }
 
 impl Formatter for JsoncFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        format_with_language(source, config, JsonSyntax::Jsonc)
+        format_with_language(source, config, JsonSyntax::Jsonc, ExecutionMode::Strict)
     }
 }
 
@@ -94,7 +94,12 @@ enum JsonSyntax {
     Jsonc,
 }
 
-fn format_with_language(source: &str, config: &FormatConfig, syntax: JsonSyntax) -> Result<String> {
+fn format_with_language(
+    source: &str,
+    config: &FormatConfig,
+    syntax: JsonSyntax,
+    mode: ExecutionMode,
+) -> Result<String> {
     let mut parser = Parser::new();
     match syntax {
         JsonSyntax::Json => parser.set_language(&tree_sitter_json::language())?,
@@ -106,11 +111,11 @@ fn format_with_language(source: &str, config: &FormatConfig, syntax: JsonSyntax)
         .ok_or_else(|| anyhow!("Failed to parse {}", syntax_name(syntax)))?;
     let root = tree.root_node();
 
-    if root.has_error() {
+    if root.has_error() && mode == ExecutionMode::Strict {
         return Err(anyhow!("{} contains syntax errors", syntax_name(syntax)));
     }
 
-    if matches!(syntax, JsonSyntax::Jsonc) {
+    if matches!(syntax, JsonSyntax::Jsonc) && (mode == ExecutionMode::Strict || !root.has_error()) {
         validate_jsonc(&root, source.as_bytes())?;
     }
 
@@ -132,6 +137,7 @@ fn format_with_language(source: &str, config: &FormatConfig, syntax: JsonSyntax)
         indent,
         nl,
         tab,
+        mode,
         &opts,
         &mut output,
     );
@@ -246,12 +252,13 @@ fn format_document(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     out: &mut String,
 ) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        format_value(&child, source, indent, nl, tab, opts, out, 0);
+        format_value(&child, source, indent, nl, tab, mode, opts, out, 0);
     }
 }
 
@@ -261,18 +268,24 @@ fn format_value(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     out: &mut String,
     depth: usize,
 ) {
+    if mode == ExecutionMode::Editor && should_preserve_raw(node) {
+        out.push_str(raw_text(node, source));
+        return;
+    }
+
     match node.kind() {
-        "object" => format_object(node, source, indent, nl, tab, opts, out, depth),
-        "array" => format_array(node, source, indent, nl, tab, opts, out, depth),
+        "object" => format_object(node, source, indent, nl, tab, mode, opts, out, depth),
+        "array" => format_array(node, source, indent, nl, tab, mode, opts, out, depth),
         "string" | "number" | "true" | "false" | "null" => {
-            out.push_str(node.utf8_text(source).unwrap());
+            out.push_str(raw_text(node, source));
         }
         _ => {
-            out.push_str(node.utf8_text(source).unwrap());
+            out.push_str(raw_text(node, source));
         }
     }
 }
@@ -283,6 +296,7 @@ fn format_object(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     out: &mut String,
     depth: usize,
@@ -294,6 +308,15 @@ fn format_object(
 
     if items.is_empty() {
         out.push_str("{}");
+        return;
+    }
+
+    if mode == ExecutionMode::Editor
+        && items
+            .iter()
+            .any(|item| !is_comment(item) && !is_object_pair(item))
+    {
+        out.push_str(raw_text(node, source));
         return;
     }
 
@@ -325,6 +348,7 @@ fn format_object(
             indent,
             nl,
             tab,
+            mode,
             opts,
             depth,
         );
@@ -345,7 +369,7 @@ fn format_object(
                 format_comment(item, source, &inner_indent, nl, out);
             } else {
                 out.push_str(&inner_indent);
-                format_pair(item, source, indent, nl, tab, opts, out, depth + 1);
+                format_pair(item, source, indent, nl, tab, mode, opts, out, depth + 1);
                 if has_next_object_pair(&items, index) {
                     out.push(',');
                 } else if opts.trailing_comma {
@@ -358,7 +382,7 @@ fn format_object(
         for (pos, &idx) in ordered_indices.iter().enumerate() {
             let pair = &pairs[idx];
             out.push_str(&inner_indent);
-            format_pair(pair, source, indent, nl, tab, opts, out, depth + 1);
+            format_pair(pair, source, indent, nl, tab, mode, opts, out, depth + 1);
             if pos < ordered_indices.len() - 1 {
                 out.push(',');
             } else if opts.trailing_comma {
@@ -380,6 +404,7 @@ fn format_object_single_line(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     depth: usize,
 ) -> String {
@@ -387,7 +412,17 @@ fn format_object_single_line(
     buf.push_str("{ ");
     for (pos, &idx) in ordered_indices.iter().enumerate() {
         let pair = &pairs[idx];
-        format_pair(pair, source, indent, nl, tab, opts, &mut buf, depth + 1);
+        format_pair(
+            pair,
+            source,
+            indent,
+            nl,
+            tab,
+            mode,
+            opts,
+            &mut buf,
+            depth + 1,
+        );
         if pos < ordered_indices.len() - 1 {
             buf.push_str(", ");
         } else if opts.trailing_comma {
@@ -404,6 +439,7 @@ fn format_pair(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     out: &mut String,
     depth: usize,
@@ -411,9 +447,9 @@ fn format_pair(
     let key = pair_key(node).unwrap();
     let value = node.child_by_field_name("value").unwrap();
 
-    out.push_str(key.utf8_text(source).unwrap());
+    out.push_str(raw_text(&key, source));
     out.push_str(": ");
-    format_value(&value, source, indent, nl, tab, opts, out, depth);
+    format_value(&value, source, indent, nl, tab, mode, opts, out, depth);
 }
 
 fn pair_key<'a>(node: &'a Node<'a>) -> Option<Node<'a>> {
@@ -427,6 +463,7 @@ fn format_array(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     out: &mut String,
     depth: usize,
@@ -438,6 +475,15 @@ fn format_array(
 
     if elements.is_empty() {
         out.push_str("[]");
+        return;
+    }
+
+    if mode == ExecutionMode::Editor
+        && elements
+            .iter()
+            .any(|node| !is_comment(node) && !is_json_value(node))
+    {
+        out.push_str(raw_text(node, source));
         return;
     }
 
@@ -457,7 +503,7 @@ fn format_array(
         // Try single-line if threshold is set.
         if opts.single_line_threshold > 0 && !has_comments {
             let single =
-                format_array_single_line(&value_nodes, source, indent, nl, tab, opts, depth);
+                format_array_single_line(&value_nodes, source, indent, nl, tab, mode, opts, depth);
             if single.len() <= opts.single_line_threshold {
                 out.push_str(&single);
                 return;
@@ -474,7 +520,7 @@ fn format_array(
                 format_comment(elem, source, &inner_indent, nl, out);
             } else {
                 out.push_str(&inner_indent);
-                format_value(elem, source, indent, nl, tab, opts, out, depth + 1);
+                format_value(elem, source, indent, nl, tab, mode, opts, out, depth + 1);
                 if has_next_array_value(&elements, i) {
                     out.push(',');
                 } else if opts.trailing_comma {
@@ -488,7 +534,17 @@ fn format_array(
         out.push(']');
     } else {
         out.push('[');
-        format_value(&value_nodes[0], source, indent, nl, tab, opts, out, depth);
+        format_value(
+            &value_nodes[0],
+            source,
+            indent,
+            nl,
+            tab,
+            mode,
+            opts,
+            out,
+            depth,
+        );
         out.push(']');
     }
 }
@@ -499,6 +555,21 @@ fn is_comment(node: &Node) -> bool {
 
 fn is_object_pair(node: &Node) -> bool {
     pair_key(node).is_some() && node.child_by_field_name("value").is_some()
+}
+
+fn is_json_value(node: &Node) -> bool {
+    matches!(
+        node.kind(),
+        "object" | "array" | "string" | "number" | "true" | "false" | "null"
+    )
+}
+
+fn should_preserve_raw(node: &Node) -> bool {
+    node.is_error() || node.is_missing() || node.kind() == "ERROR"
+}
+
+fn raw_text<'a>(node: &Node<'a>, source: &'a [u8]) -> &'a str {
+    node.utf8_text(source).unwrap()
 }
 
 fn has_next_object_pair(items: &[Node], current_index: usize) -> bool {
@@ -531,13 +602,24 @@ fn format_array_single_line(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     opts: &JsonOpts,
     depth: usize,
 ) -> String {
     let mut buf = String::new();
     buf.push('[');
     for (i, elem) in elements.iter().enumerate() {
-        format_value(elem, source, indent, nl, tab, opts, &mut buf, depth + 1);
+        format_value(
+            elem,
+            source,
+            indent,
+            nl,
+            tab,
+            mode,
+            opts,
+            &mut buf,
+            depth + 1,
+        );
         if i < elements.len() - 1 {
             buf.push_str(", ");
         } else if opts.trailing_comma {
@@ -595,6 +677,7 @@ pub fn json_plugin_run(request: PluginRequest) -> PluginResponse {
         source,
         &request.task.task.language,
         &request.task.task.options,
+        request.task.task.mode,
     ) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error)),
@@ -605,6 +688,7 @@ fn format_json(
     source: &str,
     language: &str,
     options: &serde_json::Value,
+    mode: ExecutionMode,
 ) -> Result<String, String> {
     let config = config_from_options(
         match language {
@@ -615,9 +699,9 @@ fn format_json(
     )?;
 
     let result = match language {
-        "json" => JsonFormatter.format(source, &config),
-        "json5" => Json5Formatter.format(source, &config),
-        "jsonc" => JsoncFormatter.format(source, &config),
+        "json" => format_with_language(source, &config, JsonSyntax::Json, mode),
+        "json5" => format_with_language(source, &config, JsonSyntax::Json5, mode),
+        "jsonc" => format_with_language(source, &config, JsonSyntax::Jsonc, mode),
         _ => unreachable!("language already validated"),
     };
 
@@ -1009,6 +1093,7 @@ mod tests {
                     parent_task_id: None,
                     slot: None,
                     language: "json".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.json".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1024,7 +1109,10 @@ mod tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code_utf8().unwrap(), "{\n  \"b\": 2,\n  \"a\": 1\n}\n");
+                assert_eq!(
+                    output.code_utf8().unwrap(),
+                    "{\n  \"b\": 2,\n  \"a\": 1\n}\n"
+                );
             }
             PluginResponse::Spawn(_) => panic!("json plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
@@ -1040,6 +1128,7 @@ mod tests {
                     parent_task_id: None,
                     slot: None,
                     language: "json".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.json".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1058,7 +1147,42 @@ mod tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code_utf8().unwrap(), "{\n    \"a\": 1,\n    \"b\": 2\n}\n");
+                assert_eq!(
+                    output.code_utf8().unwrap(),
+                    "{\n    \"a\": 1,\n    \"b\": 2\n}\n"
+                );
+            }
+            PluginResponse::Spawn(_) => panic!("json plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_returns_original_source_in_editor_mode_on_parse_error() {
+        let response = json_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "json".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.json".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 8,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"{\"a\": ".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "{\"a\":\n");
             }
             PluginResponse::Spawn(_) => panic!("json plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

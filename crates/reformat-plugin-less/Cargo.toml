@@ -8,10 +8,14 @@ authors.workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = ["export-plugin"]
+export-plugin = []
+
 [dependencies]
 anyhow.workspace = true
 reformat-api = { path = "../reformat-api" }
-reformat-plugin-css = { path = "../reformat-plugin-css" }
+reformat-plugin-css = { path = "../reformat-plugin-css", default-features = false }
 serde_json.workspace = true
 tree-sitter.workspace = true
 tree-sitter-less.workspace = true

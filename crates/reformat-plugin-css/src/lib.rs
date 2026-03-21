@@ -1,15 +1,15 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{
     ColorCase, ColorFunctionNotation, CombinatorSpacing, FormatConfig, Formatter, IndentStyle,
     Language, LineEnding, PropertySort, QuoteStyle,
 };
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct CssFormatter;
 
@@ -115,26 +115,52 @@ fn parse_bool_option(config: &FormatConfig, key: &str) -> Option<bool> {
 
 impl Formatter for CssFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_css::language())?;
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| anyhow!("Failed to parse CSS"))?;
-        let root = tree.root_node();
-
-        if root.has_error() {
-            return Err(anyhow!("CSS contains syntax errors"));
-        }
-
-        let ctx = CssCtx::from_config(config, source.as_bytes());
-
-        let mut output = String::with_capacity(source.len());
-        format_stylesheet(&root, source.as_bytes(), &ctx, &mut output);
-        if !output.ends_with(ctx.nl.as_str()) {
-            output.push_str(ctx.nl.as_str());
-        }
-        Ok(output)
+        format_with_mode(source, config, ExecutionMode::Strict)
     }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_css::language())?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("Failed to parse CSS"))?;
+    let root = tree.root_node();
+
+    if root.has_error() && mode == ExecutionMode::Strict {
+        return Err(anyhow!("CSS contains syntax errors"));
+    }
+
+    let ctx = CssCtx::from_config(config, source.as_bytes());
+
+    let mut output = String::with_capacity(source.len());
+    format_stylesheet(&root, source.as_bytes(), &ctx, mode, &mut output);
+    if !output.ends_with(ctx.nl.as_str()) {
+        output.push_str(ctx.nl.as_str());
+    }
+    Ok(output)
+}
+
+fn should_preserve_raw(node: &Node) -> bool {
+    node.is_error()
+        || node.is_missing()
+        || node.kind() == "ERROR"
+        || (node.has_error()
+            && matches!(
+                node.kind(),
+                "rule_set"
+                    | "media_statement"
+                    | "supports_statement"
+                    | "keyframes_statement"
+                    | "keyframe_block"
+                    | "block"
+                    | "declaration"
+                    | "last_declaration"
+            ))
+}
+
+fn raw_text<'a>(node: &Node<'a>, source: &'a [u8]) -> &'a str {
+    node.utf8_text(source).unwrap()
 }
 
 pub fn make_indent(size: usize, depth: usize, tab: bool) -> String {
@@ -145,7 +171,13 @@ pub fn make_indent(size: usize, depth: usize, tab: bool) -> String {
     }
 }
 
-fn format_stylesheet(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut String) {
+fn format_stylesheet(
+    node: &Node,
+    source: &[u8],
+    ctx: &CssCtx,
+    mode: ExecutionMode,
+    out: &mut String,
+) {
     let mut cursor = node.walk();
     let children: Vec<Node> = node.named_children(&mut cursor).collect();
     let blank_between = ctx.newline_between_rules.unwrap_or(true);
@@ -165,17 +197,31 @@ fn format_stylesheet(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut String)
             }
         }
 
-        format_top_level(&child, source, ctx, out, 0);
+        format_top_level(&child, source, ctx, mode, out, 0);
         out.push_str(ctx.nl.as_str());
     }
 }
 
-fn format_top_level(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut String, depth: usize) {
+fn format_top_level(
+    node: &Node,
+    source: &[u8],
+    ctx: &CssCtx,
+    mode: ExecutionMode,
+    out: &mut String,
+    depth: usize,
+) {
+    if mode == ExecutionMode::Editor && should_preserve_raw(node) {
+        let ind = make_indent(ctx.indent, depth, ctx.tab);
+        out.push_str(&ind);
+        out.push_str(raw_text(node, source).trim_end());
+        return;
+    }
+
     match node.kind() {
-        "rule_set" => format_rule_set(node, source, ctx, out, depth),
-        "media_statement" => format_media_statement(node, source, ctx, out, depth),
-        "keyframes_statement" => format_keyframes_statement(node, source, ctx, out, depth),
-        "supports_statement" => format_supports_statement(node, source, ctx, out, depth),
+        "rule_set" => format_rule_set(node, source, ctx, mode, out, depth),
+        "media_statement" => format_media_statement(node, source, ctx, mode, out, depth),
+        "keyframes_statement" => format_keyframes_statement(node, source, ctx, mode, out, depth),
+        "supports_statement" => format_supports_statement(node, source, ctx, mode, out, depth),
         "import_statement" | "charset_statement" | "namespace_statement" => {
             format_at_statement(node, source, ctx, out, depth)
         }
@@ -194,7 +240,14 @@ fn format_top_level(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut String, 
     }
 }
 
-pub fn format_rule_set(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut String, depth: usize) {
+pub fn format_rule_set(
+    node: &Node,
+    source: &[u8],
+    ctx: &CssCtx,
+    mode: ExecutionMode,
+    out: &mut String,
+    depth: usize,
+) {
     let ind = make_indent(ctx.indent, depth, ctx.tab);
     out.push_str(&ind);
 
@@ -249,7 +302,7 @@ pub fn format_rule_set(node: &Node, source: &[u8], ctx: &CssCtx, out: &mut Strin
                 let count = declarations.len();
                 for (i, child) in declarations.iter().enumerate() {
                     let is_last = i == count - 1;
-                    format_block_child_ex(child, source, ctx, out, depth + 1, is_last);
+                    format_block_child_ex(child, source, ctx, mode, out, depth + 1, is_last);
                     out.push_str(ctx.nl.as_str());
                 }
                 out.push_str(&ind);
@@ -287,28 +340,37 @@ pub fn format_block_child(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
-    format_block_child_ex(node, source, ctx, out, depth, false)
+    format_block_child_ex(node, source, ctx, mode, out, depth, false)
 }
 
 pub fn format_block_child_ex(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
     is_last: bool,
 ) {
+    if mode == ExecutionMode::Editor && should_preserve_raw(node) {
+        let ind = make_indent(ctx.indent, depth, ctx.tab);
+        out.push_str(&ind);
+        out.push_str(raw_text(node, source).trim_end());
+        return;
+    }
+
     match node.kind() {
         "declaration" | "last_declaration" => {
             let ind = make_indent(ctx.indent, depth, ctx.tab);
             out.push_str(&ind);
             format_declaration_ex(node, source, out, ctx, is_last);
         }
-        "rule_set" => format_rule_set(node, source, ctx, out, depth),
-        "media_statement" => format_media_statement(node, source, ctx, out, depth),
+        "rule_set" => format_rule_set(node, source, ctx, mode, out, depth),
+        "media_statement" => format_media_statement(node, source, ctx, mode, out, depth),
         "comment" => format_comment(node, source, ctx, out, depth),
         "at_rule" => format_at_statement(node, source, ctx, out, depth),
         _ => {
@@ -381,6 +443,7 @@ pub fn format_media_statement(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
@@ -425,7 +488,7 @@ pub fn format_media_statement(
                 {
                     out.push_str(ctx.nl.as_str());
                 }
-                format_block_child(&child, source, ctx, out, depth + 1);
+                format_block_child(&child, source, ctx, mode, out, depth + 1);
                 out.push_str(ctx.nl.as_str());
             }
             out.push_str(&ind);
@@ -440,6 +503,7 @@ pub fn format_supports_statement(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
@@ -484,7 +548,7 @@ pub fn format_supports_statement(
                 {
                     out.push_str(ctx.nl.as_str());
                 }
-                format_block_child(&child, source, ctx, out, depth + 1);
+                format_block_child(&child, source, ctx, mode, out, depth + 1);
                 out.push_str(ctx.nl.as_str());
             }
             out.push_str(&ind);
@@ -499,6 +563,7 @@ pub fn format_keyframes_statement(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
@@ -546,7 +611,7 @@ pub fn format_keyframes_statement(
                 if i > 0 && ctx.newline_between_rules.unwrap_or(true) {
                     out.push_str(ctx.nl.as_str());
                 }
-                format_keyframe_block(block, source, ctx, out, depth + 1);
+                format_keyframe_block(block, source, ctx, mode, out, depth + 1);
                 out.push_str(ctx.nl.as_str());
             }
             out.push_str(&ind);
@@ -561,6 +626,7 @@ pub fn format_keyframe_block(
     node: &Node,
     source: &[u8],
     ctx: &CssCtx,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
@@ -593,7 +659,7 @@ pub fn format_keyframe_block(
         } else {
             out.push_str(ctx.nl.as_str());
             for child in &declarations {
-                format_block_child(child, source, ctx, out, depth + 1);
+                format_block_child(child, source, ctx, mode, out, depth + 1);
                 out.push_str(ctx.nl.as_str());
             }
             out.push_str(&ind);
@@ -1074,14 +1140,12 @@ mod tests {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn css_plugin_metadata() -> PluginMetadata {
     let mut supported_options = reformat_api::formatter::common_option_descriptors();
     supported_options.extend([
         reformat_api::formatter::enum_option("property_sort", &["alphabetical"]),
-        reformat_api::formatter::enum_option(
-            "selector_combinator_spacing",
-            &["always", "never"],
-        ),
+        reformat_api::formatter::enum_option("selector_combinator_spacing", &["always", "never"]),
         reformat_api::formatter::enum_option("color_case", &["lower", "upper"]),
         reformat_api::formatter::bool_option("hex_short"),
         reformat_api::formatter::bool_option("newline_between_rules"),
@@ -1092,10 +1156,7 @@ pub fn css_plugin_metadata() -> PluginMetadata {
         reformat_api::formatter::bool_option("css_function_paren_space"),
         reformat_api::formatter::enum_option("css_quote_style", &["single", "double"]),
         reformat_api::formatter::bool_option("css_no_eol_semicolon"),
-        reformat_api::formatter::enum_option(
-            "css_color_function_notation",
-            &["modern", "legacy"],
-        ),
+        reformat_api::formatter::enum_option("css_color_function_notation", &["modern", "legacy"]),
         reformat_api::formatter::bool_option("css_shorthand_property"),
     ]);
 
@@ -1111,6 +1172,7 @@ pub fn css_plugin_metadata() -> PluginMetadata {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn css_plugin_run(request: PluginRequest) -> PluginResponse {
     let source = match request.task.source_utf8() {
         Ok(source) => source,
@@ -1121,12 +1183,13 @@ pub fn css_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match CssFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
+#[cfg(feature = "export-plugin")]
 reformat_api::export_plugin!(css_plugin_metadata, css_plugin_run);
 
 #[cfg(test)]
@@ -1151,6 +1214,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "css".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.css".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1169,6 +1233,38 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(output.code_utf8().unwrap(), "a {\n  color: red\n}\n");
+            }
+            PluginResponse::Spawn(_) => panic!("css plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_returns_original_source_in_editor_mode_on_parse_error() {
+        let response = css_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "css".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.css".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 10,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"a { color:".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "a { color:\n");
             }
             PluginResponse::Spawn(_) => panic!("css plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

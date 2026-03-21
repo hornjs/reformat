@@ -8,6 +8,10 @@ authors.workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 
+[features]
+default = ["export-plugin"]
+export-plugin = []
+
 [dependencies]
 anyhow.workspace = true
 reformat-api = { path = "../reformat-api" }

@@ -1,12 +1,12 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, IndentStyle, Language, LineEnding};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct TomlFormatter;
 
@@ -18,6 +18,7 @@ struct TomlCtx {
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     trailing_comma: bool,
     sort_keys: bool,
     inline_table_expand: bool,
@@ -28,7 +29,7 @@ struct TomlCtx {
 }
 
 impl TomlCtx {
-    fn from_config(config: &FormatConfig, source: &[u8]) -> Self {
+    fn from_config(config: &FormatConfig, source: &[u8], mode: ExecutionMode) -> Self {
         TomlCtx {
             indent: config.indent_size.unwrap_or(2),
             nl: config
@@ -36,6 +37,7 @@ impl TomlCtx {
                 .or_else(|| detect_line_ending(source))
                 .unwrap_or(LineEnding::Lf),
             tab: config.indent_style == Some(IndentStyle::Tab),
+            mode,
             trailing_comma: parse_bool_option(config, "toml_trailing_comma").unwrap_or(true),
             sort_keys: parse_bool_option(config, "toml_sort_keys").unwrap_or(false),
             inline_table_expand: parse_bool_option(config, "toml_inline_table_expand")
@@ -75,26 +77,53 @@ fn detect_line_ending(source: &[u8]) -> Option<LineEnding> {
 
 impl Formatter for TomlFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_toml_ng::language())?;
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| anyhow!("Failed to parse TOML"))?;
-        let root = tree.root_node();
-
-        if root.has_error() {
-            return Err(anyhow!("TOML contains syntax errors"));
-        }
-
-        let ctx = TomlCtx::from_config(config, source.as_bytes());
-
-        let mut output = String::with_capacity(source.len());
-        format_document(&root, source.as_bytes(), &ctx, &mut output);
-        if !output.ends_with(ctx.nl.as_str()) {
-            output.push_str(ctx.nl.as_str());
-        }
-        Ok(output)
+        format_with_mode(source, config, ExecutionMode::Strict)
     }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_toml_ng::language())?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("Failed to parse TOML"))?;
+    let root = tree.root_node();
+
+    if root.has_error() && mode == ExecutionMode::Strict {
+        return Err(anyhow!("TOML contains syntax errors"));
+    }
+
+    let ctx = TomlCtx::from_config(config, source.as_bytes(), mode);
+
+    let mut output = String::with_capacity(source.len());
+    format_document(&root, source.as_bytes(), &ctx, &mut output);
+    if !output.ends_with(ctx.nl.as_str()) {
+        output.push_str(ctx.nl.as_str());
+    }
+    Ok(output)
+}
+
+fn contains_error_descendant(node: &Node) -> bool {
+    if node.has_error() || node.is_missing() {
+        return true;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if contains_error_descendant(&child) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn should_preserve_raw(node: &Node, ctx: &TomlCtx) -> bool {
+    ctx.mode == ExecutionMode::Editor && contains_error_descendant(node)
+}
+
+fn push_raw_node(node: &Node, src: &[u8], out: &mut String) {
+    out.push_str(node.utf8_text(src).unwrap());
 }
 
 fn ind(size: usize, depth: usize, tab: bool) -> String {
@@ -114,6 +143,14 @@ fn format_document(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) {
     let children: Vec<Node> = node.named_children(&mut cursor).collect();
 
     for (i, child) in children.iter().enumerate() {
+        if should_preserve_raw(child, ctx) {
+            out.push_str(child.utf8_text(src).unwrap());
+            if !out.ends_with(ctx.nl.as_str()) {
+                out.push_str(ctx.nl.as_str());
+            }
+            continue;
+        }
+
         if i > 0 {
             let prev = &children[i - 1];
             let needs_blank = is_section(child) || is_section(prev);
@@ -149,6 +186,11 @@ fn is_section(node: &Node) -> bool {
 // ---------------------------------------------------------------------------
 
 fn format_table(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     // Output header: [key]
     out.push('[');
     let mut cursor = node.walk();
@@ -209,6 +251,13 @@ fn format_table(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) {
         for child in &entries {
             match child.kind() {
                 "pair" => {
+                    if should_preserve_raw(child, ctx) {
+                        out.push_str(child.utf8_text(src).unwrap());
+                        if !out.ends_with(ctx.nl.as_str()) {
+                            out.push_str(ctx.nl.as_str());
+                        }
+                        continue;
+                    }
                     format_pair(child, src, ctx, out, 0);
                     out.push_str(ctx.nl.as_str());
                 }
@@ -227,6 +276,11 @@ fn format_table(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) {
 // ---------------------------------------------------------------------------
 
 fn format_table_array(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     // Output header: [[key]]
     out.push_str("[[");
     let mut cursor = node.walk();
@@ -285,6 +339,13 @@ fn format_table_array(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) 
         for child in &entries {
             match child.kind() {
                 "pair" => {
+                    if should_preserve_raw(child, ctx) {
+                        out.push_str(child.utf8_text(src).unwrap());
+                        if !out.ends_with(ctx.nl.as_str()) {
+                            out.push_str(ctx.nl.as_str());
+                        }
+                        continue;
+                    }
                     format_pair(child, src, ctx, out, 0);
                     out.push_str(ctx.nl.as_str());
                 }
@@ -303,6 +364,11 @@ fn format_table_array(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String) 
 // ---------------------------------------------------------------------------
 
 fn format_pair(node: &Node, src: &[u8], ctx: &TomlCtx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     // child(0) = key, child(1) = "=", child(2) = value (no field names in toml-ng)
     if let Some(key) = node.child(0) {
         format_key(&key, src, out);
@@ -829,7 +895,7 @@ pub fn toml_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match TomlFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
@@ -860,6 +926,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "toml".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.toml".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -882,6 +949,41 @@ mod plugin_tests {
                 assert_eq!(
                     output.code_utf8().unwrap(),
                     "[package]\nedition = \"2021\"\nname = \"reformat\"\nversion = \"0.1.0\"\n"
+                );
+            }
+            PluginResponse::Spawn(_) => panic!("toml plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_prefix_and_preserves_invalid_suffix_in_editor_mode() {
+        let response = toml_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "toml".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.toml".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 22,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"name = \"reformat\"\nvalue = [".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(
+                    output.code_utf8().unwrap(),
+                    "name = \"reformat\"\nvalue = [\n"
                 );
             }
             PluginResponse::Spawn(_) => panic!("toml plugin should not spawn child tasks"),

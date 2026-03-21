@@ -1,12 +1,13 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, IndentStyle, Language, LineEnding};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct YamlFormatter;
 
@@ -26,6 +27,7 @@ pub struct YamlCtx {
     pub indent: usize,
     pub nl: LineEnding,
     pub tab: bool,
+    pub mode: ExecutionMode,
     pub quote_style: Option<YamlQuoteStyle>,
     pub bracket_spacing: bool,
     pub trailing_comma: bool,
@@ -37,11 +39,12 @@ pub struct YamlCtx {
 }
 
 impl YamlCtx {
-    pub fn from_config(config: &FormatConfig, source: &[u8]) -> Self {
+    pub fn from_config(config: &FormatConfig, source: &[u8], mode: ExecutionMode) -> Self {
         Self {
             indent: resolve_indent(config),
             nl: resolve_line_ending(config, source),
             tab: config.indent_style == Some(IndentStyle::Tab),
+            mode,
             quote_style: match config.language_option("yaml_quote_style") {
                 Some("single") => Some(YamlQuoteStyle::Single),
                 Some("double") => Some(YamlQuoteStyle::Double),
@@ -93,6 +96,11 @@ fn resolve_line_ending(config: &FormatConfig, source: &[u8]) -> LineEnding {
 
 impl Formatter for YamlFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
+        format_with_mode(source, config, ExecutionMode::Strict)
+    }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
         let mut parser = Parser::new();
         parser.set_language(&tree_sitter_yaml::language())?;
         let tree = parser
@@ -100,19 +108,44 @@ impl Formatter for YamlFormatter {
             .ok_or_else(|| anyhow!("Failed to parse YAML"))?;
         let root = tree.root_node();
 
-        if root.has_error() {
+        if root.has_error() && mode == ExecutionMode::Strict {
             return Err(anyhow!("YAML contains syntax errors"));
         }
 
-        let ctx = YamlCtx::from_config(config, source.as_bytes());
+        let ctx = YamlCtx::from_config(config, source.as_bytes(), mode);
 
-        let mut output = String::with_capacity(source.len());
-        format_stream(&root, source.as_bytes(), &ctx, &mut output);
-        if !output.ends_with(ctx.nl.as_str()) {
-            output.push_str(ctx.nl.as_str());
-        }
-        Ok(output)
+    let mut output = String::with_capacity(source.len());
+    format_stream(&root, source.as_bytes(), &ctx, &mut output);
+    if mode == ExecutionMode::Editor && root.has_error() && output.trim().is_empty() {
+        output = source.to_string();
     }
+    if !output.ends_with(ctx.nl.as_str()) {
+        output.push_str(ctx.nl.as_str());
+    }
+        Ok(output)
+}
+
+fn contains_error_descendant(node: &Node) -> bool {
+    if node.has_error() || node.is_missing() {
+        return true;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if contains_error_descendant(&child) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn should_preserve_raw(node: &Node, ctx: &YamlCtx) -> bool {
+    ctx.mode == ExecutionMode::Editor && contains_error_descendant(node)
+}
+
+fn push_raw_node(node: &Node, src: &[u8], out: &mut String) {
+    out.push_str(node.utf8_text(src).unwrap());
 }
 
 fn ind(size: usize, depth: usize, tab: bool) -> String {
@@ -134,6 +167,13 @@ fn format_stream(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
             out.push_str(child.utf8_text(src).unwrap().trim());
             out.push_str(ctx.nl.as_str());
         } else if child.kind() == "document" {
+            if should_preserve_raw(&child, ctx) {
+                push_raw_node(&child, src, out);
+                if !out.ends_with(ctx.nl.as_str()) {
+                    out.push_str(ctx.nl.as_str());
+                }
+                continue;
+            }
             format_document(&child, src, ctx, out);
         }
     }
@@ -144,6 +184,11 @@ fn format_stream(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
 // ---------------------------------------------------------------------------
 
 fn format_document(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     // Check if the original document already starts with "---"
     let has_doc_start_marker = (0..node.child_count()).any(|i| {
         let c = node.child(i).unwrap();
@@ -196,6 +241,13 @@ fn format_document(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
 // ---------------------------------------------------------------------------
 
 fn format_block_node(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        out.push_str(&ind(ctx.indent, depth, ctx.tab));
+        out.push_str(node.utf8_text(src).unwrap().trim());
+        out.push_str(ctx.nl.as_str());
+        return;
+    }
+
     for i in 0..node.child_count() {
         let child = node.child(i).unwrap();
         if child.is_extra() && child.kind() == "comment" {
@@ -1311,7 +1363,7 @@ pub fn yaml_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match YamlFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
@@ -1343,6 +1395,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "yaml".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.yaml".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1362,6 +1415,38 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(output.code_utf8().unwrap(), "a:\n    b: 'x'\n");
+            }
+            PluginResponse::Spawn(_) => panic!("yaml plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_prefix_and_preserves_invalid_suffix_in_editor_mode() {
+        let response = yaml_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "yaml".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.yaml".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 10,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"a: {b: [".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "a: {b: [\n");
             }
             PluginResponse::Spawn(_) => panic!("yaml plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

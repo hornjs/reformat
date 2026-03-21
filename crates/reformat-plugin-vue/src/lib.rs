@@ -1,13 +1,13 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, IndentStyle, Language, LineEnding};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
 use reformat_plugin_css::CssFormatter;
-use reformat_api::formatter::config_from_options;
 use reformat_plugin_html::HtmlFormatter;
 use reformat_plugin_javascript::JavaScriptFormatter;
 use reformat_plugin_less::LessFormatter;
@@ -76,6 +76,8 @@ fn resolve_options(config: &FormatConfig) -> VueFormatOptions {
 
 /// Represents a top-level block in a Vue SFC.
 struct SfcBlock {
+    /// The original block text from the source file.
+    raw: String,
     /// The full start tag text, e.g. `<script setup lang="ts">`
     start_tag: String,
     /// The full end tag text, e.g. `</script>`
@@ -98,48 +100,70 @@ enum BlockKind {
 
 impl Formatter for VueFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        let mut parser = Parser::new();
-        let language = unsafe { tree_sitter_vue() };
-        parser.set_language(&language)?;
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| anyhow!("Failed to parse Vue SFC"))?;
-        let root = tree.root_node();
-
-        let nl = resolve_line_ending(config, source.as_bytes());
-        let options = resolve_options(config);
-        let blocks = order_blocks(extract_blocks(&root, source.as_bytes()), &options);
-
-        if blocks.is_empty() {
-            return Err(anyhow!("Vue SFC contains no recognizable blocks"));
-        }
-
-        let mut output = String::with_capacity(source.len());
-
-        for (i, block) in blocks.iter().enumerate() {
-            if i > 0 {
-                if options.block_spacing {
-                    output.push_str(nl.as_str());
-                }
-            }
-
-            output.push_str(&block.start_tag);
-            output.push_str(nl.as_str());
-
-            let formatted_content = format_block_content(block, config, &options, nl)?;
-            if !formatted_content.trim().is_empty() {
-                output.push_str(&formatted_content);
-                if !output.ends_with(nl.as_str()) {
-                    output.push_str(nl.as_str());
-                }
-            }
-
-            output.push_str(&block.end_tag);
-            output.push_str(nl.as_str());
-        }
-
-        Ok(output)
+        format_with_mode(source, config, ExecutionMode::Strict)
     }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
+    let mut parser = Parser::new();
+    let language = unsafe { tree_sitter_vue() };
+    parser.set_language(&language)?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("Failed to parse Vue SFC"))?;
+    let root = tree.root_node();
+
+    let nl = resolve_line_ending(config, source.as_bytes());
+    let options = resolve_options(config);
+    let blocks = order_blocks(extract_blocks(&root, source.as_bytes()), &options);
+
+    if blocks.is_empty() {
+        if mode == ExecutionMode::Editor {
+            let mut output = source.to_string();
+            if !output.ends_with(nl.as_str()) {
+                output.push_str(nl.as_str());
+            }
+            return Ok(output);
+        }
+        return Err(anyhow!("Vue SFC contains no recognizable blocks"));
+    }
+
+    let mut output = String::with_capacity(source.len());
+
+    for (i, block) in blocks.iter().enumerate() {
+        if i > 0 && options.block_spacing {
+            output.push_str(nl.as_str());
+        }
+
+        let formatted_content = match format_block_content(block, config, &options, nl) {
+            Ok(formatted) => formatted,
+            Err(error) => {
+                if mode == ExecutionMode::Editor {
+                    output.push_str(&block.raw);
+                    if !block.raw.ends_with(nl.as_str()) {
+                        output.push_str(nl.as_str());
+                    }
+                    continue;
+                }
+                return Err(error);
+            }
+        };
+
+        output.push_str(&block.start_tag);
+        output.push_str(nl.as_str());
+
+        if !formatted_content.trim().is_empty() {
+            output.push_str(&formatted_content);
+            if !output.ends_with(nl.as_str()) {
+                output.push_str(nl.as_str());
+            }
+        }
+
+        output.push_str(&block.end_tag);
+        output.push_str(nl.as_str());
+    }
+
+    Ok(output)
 }
 
 fn order_blocks(mut blocks: Vec<SfcBlock>, options: &VueFormatOptions) -> Vec<SfcBlock> {
@@ -185,6 +209,7 @@ fn extract_blocks(root: &Node, src: &[u8]) -> Vec<SfcBlock> {
                 let lang = get_lang_attribute(&child, src);
                 let content = get_raw_text(&child, src);
                 blocks.push(SfcBlock {
+                    raw: child.utf8_text(src).unwrap().to_string(),
                     start_tag,
                     end_tag,
                     content,
@@ -198,6 +223,7 @@ fn extract_blocks(root: &Node, src: &[u8]) -> Vec<SfcBlock> {
                 let content = get_raw_text(&child, src);
                 let lang = get_lang_attribute(&child, src);
                 blocks.push(SfcBlock {
+                    raw: child.utf8_text(src).unwrap().to_string(),
                     start_tag,
                     end_tag,
                     content,
@@ -214,6 +240,7 @@ fn extract_blocks(root: &Node, src: &[u8]) -> Vec<SfcBlock> {
 
 fn extract_element_block(node: &Node, src: &[u8], kind: BlockKind) -> SfcBlock {
     SfcBlock {
+        raw: node.utf8_text(src).unwrap().to_string(),
         start_tag: get_start_tag_text(node, src),
         end_tag: get_end_tag_text(node, src),
         content: get_element_inner_html(node, src),
@@ -666,7 +693,7 @@ pub fn vue_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match VueFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
@@ -698,6 +725,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "vue".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("component.vue".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -719,6 +747,74 @@ mod plugin_tests {
                 assert_eq!(
                     output.code_utf8().unwrap(),
                     "<template>\n    <div>\n        <span />\n    </div>\n</template>\n"
+                );
+            }
+            PluginResponse::Spawn(_) => panic!("vue plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_returns_original_source_in_editor_mode_on_incomplete_sfc() {
+        let response = vue_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "vue".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("component.vue".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 19,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"<template><div></template>".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "<template><div></template>\n");
+            }
+            PluginResponse::Spawn(_) => panic!("vue plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_template_and_preserves_invalid_script_block_in_editor_mode() {
+        let response = vue_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "vue".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("component.vue".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 71,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"<template><div><span /></div></template>\n<script>if (x { y()</script>"
+                    .to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(
+                    output.code_utf8().unwrap(),
+                    "<template>\n  <div>\n    <span />\n  </div>\n</template>\n\n<script>if (x { y()</script>\n"
                 );
             }
             PluginResponse::Spawn(_) => panic!("vue plugin should not spawn child tasks"),

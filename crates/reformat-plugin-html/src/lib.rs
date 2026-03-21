@@ -1,14 +1,14 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{
     FormatConfig, Formatter, IndentStyle, Language, LineEnding, QuoteStyle,
 };
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 use unicode_width::UnicodeWidthStr;
 
 pub struct HtmlFormatter;
@@ -109,36 +109,62 @@ fn resolve_max_attributes_per_line(config: &FormatConfig) -> usize {
 
 impl Formatter for HtmlFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_html::language())?;
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| anyhow!("Failed to parse HTML"))?;
-        let root = tree.root_node();
-
-        if root.has_error() {
-            return Err(anyhow!("HTML contains syntax errors"));
-        }
-
-        let indent = resolve_indent(config);
-        let nl = resolve_line_ending(config, source.as_bytes());
-        let tab = config.indent_style == Some(IndentStyle::Tab);
-
-        let mut output = String::with_capacity(source.len());
-        format_document(
-            &root,
-            source.as_bytes(),
-            config,
-            indent,
-            nl,
-            tab,
-            &mut output,
-        );
-        if !output.ends_with(nl.as_str()) {
-            output.push_str(nl.as_str());
-        }
-        Ok(output)
+        format_with_mode(source, config, ExecutionMode::Strict)
     }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_html::language())?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("Failed to parse HTML"))?;
+    let root = tree.root_node();
+
+    if root.has_error() && mode == ExecutionMode::Strict {
+        return Err(anyhow!("HTML contains syntax errors"));
+    }
+
+    let indent = resolve_indent(config);
+    let nl = resolve_line_ending(config, source.as_bytes());
+    let tab = config.indent_style == Some(IndentStyle::Tab);
+
+    let mut output = String::with_capacity(source.len());
+    format_document(
+        &root,
+        source.as_bytes(),
+        config,
+        indent,
+        nl,
+        tab,
+        mode,
+        &mut output,
+    );
+    if !output.ends_with(nl.as_str()) {
+        output.push_str(nl.as_str());
+    }
+    Ok(output)
+}
+
+fn should_preserve_raw(node: &Node) -> bool {
+    node.is_error()
+        || node.is_missing()
+        || node.kind() == "ERROR"
+        || (node.has_error()
+            && matches!(
+                node.kind(),
+                "element"
+                    | "script_element"
+                    | "style_element"
+                    | "start_tag"
+                    | "end_tag"
+                    | "self_closing_tag"
+                    | "attribute"
+            ))
+}
+
+fn raw_text<'a>(node: &Node<'a>, src: &'a [u8]) -> &'a str {
+    node.utf8_text(src).unwrap()
 }
 
 fn ind(size: usize, depth: usize, tab: bool) -> String {
@@ -298,6 +324,7 @@ fn format_document(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     out: &mut String,
 ) {
     let blank_between = resolve_blank_line_between_blocks(config);
@@ -317,7 +344,7 @@ fn format_document(
             }
         }
 
-        format_node(child, src, config, indent, nl, tab, out, 0);
+        format_node(child, src, config, indent, nl, tab, mode, out, 0);
         if !out.ends_with(nl.as_str()) {
             out.push_str(nl.as_str());
         }
@@ -335,18 +362,26 @@ fn format_node(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
+    if mode == ExecutionMode::Editor && should_preserve_raw(node) {
+        out.push_str(raw_text(node, src).trim_end());
+        return;
+    }
+
     match node.kind() {
         "doctype" => format_doctype(node, src, indent, tab, out, depth),
-        "element" => format_element(node, src, config, indent, nl, tab, out, depth),
+        "element" => format_element(node, src, config, indent, nl, tab, mode, out, depth),
         "self_closing_tag" => {
             out.push_str(&ind(indent, depth, tab));
             format_self_closing_tag(node, src, config, indent, depth, nl, tab, out);
         }
-        "script_element" => format_raw_element(node, src, config, indent, nl, tab, out, depth),
-        "style_element" => format_raw_element(node, src, config, indent, nl, tab, out, depth),
+        "script_element" => {
+            format_raw_element(node, src, config, indent, nl, tab, mode, out, depth)
+        }
+        "style_element" => format_raw_element(node, src, config, indent, nl, tab, mode, out, depth),
         "comment" => format_comment(node, src, indent, tab, out, depth),
         "text" => {
             let text = node.utf8_text(src).unwrap().trim();
@@ -392,6 +427,7 @@ fn format_element(
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
@@ -486,7 +522,7 @@ fn format_element(
             if wrapped {
                 out.push_str(nl.as_str());
                 for child in &content_children {
-                    format_node(child, src, config, indent, nl, tab, out, child_depth);
+                    format_node(child, src, config, indent, nl, tab, mode, out, child_depth);
                     if !out.ends_with(nl.as_str()) {
                         out.push_str(nl.as_str());
                     }
@@ -501,7 +537,7 @@ fn format_element(
 
         // Check if single_line_element is enabled and the content is short
         if single_line {
-            format_inline_children(node, src, config, out);
+            format_inline_children(node, src, config, mode, out);
         } else {
             // Force multi-line: each child on its own line
             out.push_str(nl.as_str());
@@ -518,7 +554,7 @@ fn format_element(
                         }
                     }
                     _ if child.is_named() => {
-                        format_node(&child, src, config, indent, nl, tab, out, child_depth);
+                        format_node(&child, src, config, indent, nl, tab, mode, out, child_depth);
                         if !out.ends_with(nl.as_str()) {
                             out.push_str(nl.as_str());
                         }
@@ -555,7 +591,7 @@ fn format_element(
                     out.push_str(nl.as_str());
                 }
             }
-            format_node(child, src, config, indent, nl, tab, out, child_depth);
+            format_node(child, src, config, indent, nl, tab, mode, out, child_depth);
             if !out.ends_with(nl.as_str()) {
                 out.push_str(nl.as_str());
             }
@@ -570,7 +606,13 @@ fn format_element(
 
 /// Format inline children (text and inline elements) on a single line.
 /// Takes the parent element node to detect whitespace gaps between children in source.
-fn format_inline_children(parent: &Node, src: &[u8], config: &FormatConfig, out: &mut String) {
+fn format_inline_children(
+    parent: &Node,
+    src: &[u8],
+    config: &FormatConfig,
+    mode: ExecutionMode,
+    out: &mut String,
+) {
     let mut cursor = parent.walk();
     let all_children: Vec<Node> = parent.children(&mut cursor).collect();
 
@@ -582,6 +624,12 @@ fn format_inline_children(parent: &Node, src: &[u8], config: &FormatConfig, out:
                 continue;
             }
             _ => {}
+        }
+
+        if mode == ExecutionMode::Editor && should_preserve_raw(child) {
+            out.push_str(raw_text(child, src).trim_end());
+            prev_end = Some(child.end_byte());
+            continue;
         }
 
         // Check if there's whitespace in source between previous node end and this node start
@@ -626,7 +674,7 @@ fn format_inline_children(parent: &Node, src: &[u8], config: &FormatConfig, out:
                     }
                     format_start_tag_inline(&st, src, config, out);
                 }
-                format_inline_children(child, src, config, out);
+                format_inline_children(child, src, config, mode, out);
                 if let Some(et) = et_node {
                     format_end_tag(&et, src, out);
                 }
@@ -652,9 +700,15 @@ fn format_raw_element(
     indent: usize,
     _nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     out: &mut String,
     depth: usize,
 ) {
+    if mode == ExecutionMode::Editor && should_preserve_raw(node) {
+        out.push_str(raw_text(node, src).trim_end());
+        return;
+    }
+
     let prefix = ind(indent, depth, tab);
     out.push_str(&prefix);
 
@@ -1368,6 +1422,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn html_plugin_metadata() -> PluginMetadata {
     let mut supported_options = reformat_api::formatter::common_option_descriptors();
     supported_options.extend([
@@ -1396,6 +1451,7 @@ pub fn html_plugin_metadata() -> PluginMetadata {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn html_plugin_run(request: PluginRequest) -> PluginResponse {
     let source = match request.task.source_utf8() {
         Ok(source) => source,
@@ -1406,12 +1462,13 @@ pub fn html_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match HtmlFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
+#[cfg(feature = "export-plugin")]
 reformat_api::export_plugin!(html_plugin_metadata, html_plugin_run);
 
 #[cfg(test)]
@@ -1437,6 +1494,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "html".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.html".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1455,6 +1513,38 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(output.code_utf8().unwrap(), "<div class='x'></div>\n");
+            }
+            PluginResponse::Spawn(_) => panic!("html plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_returns_original_source_in_editor_mode_on_parse_error() {
+        let response = html_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "html".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.html".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 11,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"<div><span>".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "<div><span>\n");
             }
             PluginResponse::Spawn(_) => panic!("html plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

@@ -1,14 +1,14 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{
     FormatConfig, Formatter, IndentStyle, Language, LineEnding, QuoteStyle,
 };
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct PythonFormatter;
 
@@ -17,6 +17,7 @@ struct PythonCtx {
     indent: usize,
     nl: LineEnding,
     tab: bool,
+    mode: ExecutionMode,
     quote_style: QuoteStyle,
     #[allow(dead_code)]
     trailing_comma: bool,
@@ -30,7 +31,7 @@ struct PythonCtx {
 }
 
 impl PythonCtx {
-    fn from_config(config: &FormatConfig, source: &[u8]) -> Self {
+    fn from_config(config: &FormatConfig, source: &[u8], mode: ExecutionMode) -> Self {
         Self {
             indent: config.indent_size.unwrap_or(4),
             nl: config
@@ -38,6 +39,7 @@ impl PythonCtx {
                 .or_else(|| detect_line_ending(source))
                 .unwrap_or(LineEnding::Lf),
             tab: config.indent_style == Some(IndentStyle::Tab),
+            mode,
             quote_style: match config.language_option("python_quote_style") {
                 Some("single") => QuoteStyle::Single,
                 _ => QuoteStyle::Double,
@@ -92,26 +94,53 @@ fn detect_line_ending(source: &[u8]) -> Option<LineEnding> {
 
 impl Formatter for PythonFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_python::language())?;
-        let tree = parser
-            .parse(source, None)
-            .ok_or_else(|| anyhow!("Failed to parse Python"))?;
-        let root = tree.root_node();
-
-        if root.has_error() {
-            return Err(anyhow!("Python contains syntax errors"));
-        }
-
-        let ctx = PythonCtx::from_config(config, source.as_bytes());
-
-        let mut output = String::with_capacity(source.len());
-        format_module(&root, source.as_bytes(), &ctx, &mut output);
-        if !output.ends_with(ctx.nl.as_str()) {
-            output.push_str(ctx.nl.as_str());
-        }
-        Ok(output)
+        format_with_mode(source, config, ExecutionMode::Strict)
     }
+}
+
+fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_python::language())?;
+    let tree = parser
+        .parse(source, None)
+        .ok_or_else(|| anyhow!("Failed to parse Python"))?;
+    let root = tree.root_node();
+
+    if root.has_error() && mode == ExecutionMode::Strict {
+        return Err(anyhow!("Python contains syntax errors"));
+    }
+
+    let ctx = PythonCtx::from_config(config, source.as_bytes(), mode);
+
+    let mut output = String::with_capacity(source.len());
+    format_module(&root, source.as_bytes(), &ctx, &mut output);
+    if !output.ends_with(ctx.nl.as_str()) {
+        output.push_str(ctx.nl.as_str());
+    }
+    Ok(output)
+}
+
+fn contains_error_descendant(node: &Node) -> bool {
+    if node.has_error() || node.is_missing() {
+        return true;
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if contains_error_descendant(&child) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn should_preserve_raw(node: &Node, ctx: &PythonCtx) -> bool {
+    ctx.mode == ExecutionMode::Editor && contains_error_descendant(node)
+}
+
+fn push_raw_node(node: &Node, src: &[u8], out: &mut String) {
+    out.push_str(node.utf8_text(src).unwrap());
 }
 
 fn ind(size: usize, depth: usize, tab: bool) -> String {
@@ -138,6 +167,17 @@ fn format_module(node: &Node, src: &[u8], ctx: &PythonCtx, out: &mut String) {
     let children: Vec<Node> = node.named_children(&mut cursor).collect();
 
     for (i, child) in children.iter().enumerate() {
+        if should_preserve_raw(child, ctx) {
+            if i > 0 && !out.ends_with(ctx.nl.as_str()) {
+                out.push_str(ctx.nl.as_str());
+            }
+            push_raw_node(child, src, out);
+            if !out.ends_with(ctx.nl.as_str()) {
+                out.push_str(ctx.nl.as_str());
+            }
+            continue;
+        }
+
         if i > 0 {
             let prev = &children[i - 1];
             if is_block_level(child) || is_block_level(prev) {
@@ -163,6 +203,12 @@ fn format_module(node: &Node, src: &[u8], ctx: &PythonCtx, out: &mut String) {
 // ---------------------------------------------------------------------------
 
 fn format_statement(node: &Node, src: &[u8], ctx: &PythonCtx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        out.push_str(&ind(ctx.indent, depth, ctx.tab));
+        out.push_str(node.utf8_text(src).unwrap().trim());
+        return;
+    }
+
     match node.kind() {
         "function_definition" => format_function_def(node, src, ctx, out, depth),
         "class_definition" => format_class_def(node, src, ctx, out, depth),
@@ -207,6 +253,11 @@ fn format_statement(node: &Node, src: &[u8], ctx: &PythonCtx, out: &mut String, 
 // ---------------------------------------------------------------------------
 
 fn format_block(node: &Node, src: &[u8], ctx: &PythonCtx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     let mut cursor = node.walk();
     let children: Vec<Node> = node.named_children(&mut cursor).collect();
 
@@ -1733,7 +1784,7 @@ pub fn python_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match PythonFormatter.format(source, &config) {
+    match format_with_mode(source, &config, request.task.task.mode) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
@@ -1765,6 +1816,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "python".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.py".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1783,6 +1835,38 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(output.code_utf8().unwrap(), "x = 'hello'\n");
+            }
+            PluginResponse::Spawn(_) => panic!("python plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_prefix_and_preserves_invalid_suffix_in_editor_mode() {
+        let response = python_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "python".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.py".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 27,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"x = \"hello\"\nprint(".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(output.code_utf8().unwrap(), "x = \"hello\"\nprint(\n");
             }
             PluginResponse::Spawn(_) => panic!("python plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

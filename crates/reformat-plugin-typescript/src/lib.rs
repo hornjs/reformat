@@ -1,18 +1,23 @@
 use anyhow::Result;
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, Language};
 use reformat_api::{
-    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
-    PluginRequest, PluginResponse,
+    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    PluginMetadata, PluginRequest, PluginResponse,
 };
 use reformat_plugin_ecma as ecma;
-use reformat_api::formatter::config_from_options;
 
 pub struct TypeScriptFormatter;
 
 impl Formatter for TypeScriptFormatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String> {
-        ecma::format_source(source, config, &tree_sitter_typescript::language_tsx())
+        ecma::format_source(
+            source,
+            config,
+            &tree_sitter_typescript::language_tsx(),
+            ExecutionMode::Strict,
+        )
     }
 }
 
@@ -558,6 +563,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn typescript_plugin_metadata() -> PluginMetadata {
     let mut supported_options = reformat_api::formatter::common_option_descriptors();
     supported_options.extend([
@@ -594,6 +600,7 @@ pub fn typescript_plugin_metadata() -> PluginMetadata {
     }
 }
 
+#[cfg(feature = "export-plugin")]
 pub fn typescript_plugin_run(request: PluginRequest) -> PluginResponse {
     let source = match request.task.source_utf8() {
         Ok(source) => source,
@@ -604,12 +611,18 @@ pub fn typescript_plugin_run(request: PluginRequest) -> PluginResponse {
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match TypeScriptFormatter.format(source, &config) {
+    match ecma::format_source(
+        source,
+        &config,
+        &tree_sitter_typescript::language_tsx(),
+        request.task.task.mode,
+    ) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
+#[cfg(feature = "export-plugin")]
 reformat_api::export_plugin!(typescript_plugin_metadata, typescript_plugin_run);
 
 #[cfg(test)]
@@ -636,6 +649,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "typescript".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.ts".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -657,6 +671,41 @@ mod plugin_tests {
                 assert_eq!(
                     output.code_utf8().unwrap(),
                     "function f(x:number):number {\n    return x;\n}\n"
+                );
+            }
+            PluginResponse::Spawn(_) => panic!("typescript plugin should not spawn child tasks"),
+            PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
+        }
+    }
+
+    #[test]
+    fn plugin_formats_valid_prefix_and_preserves_invalid_suffix_in_editor_mode() {
+        let response = typescript_plugin_run(reformat_api::PluginRequest {
+            task: ResolvedTask {
+                task: FormatTask {
+                    task_id: 1,
+                    parent_task_id: None,
+                    slot: None,
+                    language: "typescript".into(),
+                    mode: reformat_api::ExecutionMode::Editor,
+                    filepath: Some("test.ts".into()),
+                    source_ref: ContentRef {
+                        content_id: 1,
+                        start: 0,
+                        end: 48,
+                    },
+                    options: serde_json::Value::Null,
+                },
+                source: b"const x:number=1;\nfunction broken(x:number {".to_vec(),
+            },
+            child_results: Vec::new(),
+        });
+
+        match response {
+            PluginResponse::Done(output) => {
+                assert_eq!(
+                    output.code_utf8().unwrap(),
+                    "const x: number = 1;\nfunction broken(x:number {\n"
                 );
             }
             PluginResponse::Spawn(_) => panic!("typescript plugin should not spawn child tasks"),

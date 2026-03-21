@@ -1,7 +1,10 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Language, Node, Parser};
 
-use reformat_api::formatter::{FormatConfig, IndentStyle, LineEnding, QuoteStyle};
+use reformat_api::{
+    ExecutionMode,
+    formatter::{FormatConfig, IndentStyle, LineEnding, QuoteStyle},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuoteProps {
@@ -27,6 +30,7 @@ pub struct Ctx {
     pub indent: usize,
     pub nl: LineEnding,
     pub tab: bool,
+    pub mode: ExecutionMode,
     pub semi: bool,
     pub trailing_comma: bool,
     pub arrow_parens: bool,
@@ -54,7 +58,12 @@ fn detect_line_ending(source: &[u8]) -> Option<LineEnding> {
     None
 }
 
-pub fn format_source(source: &str, config: &FormatConfig, language: &Language) -> Result<String> {
+pub fn format_source(
+    source: &str,
+    config: &FormatConfig,
+    language: &Language,
+    mode: ExecutionMode,
+) -> Result<String> {
     let mut parser = Parser::new();
     parser.set_language(language)?;
     let tree = parser
@@ -63,7 +72,9 @@ pub fn format_source(source: &str, config: &FormatConfig, language: &Language) -
     let root = tree.root_node();
 
     if root.has_error() {
-        return Err(anyhow!("Source contains syntax errors"));
+        if mode == ExecutionMode::Strict {
+            return Err(anyhow!("Source contains syntax errors"));
+        }
     }
 
     let ctx = Ctx {
@@ -73,6 +84,7 @@ pub fn format_source(source: &str, config: &FormatConfig, language: &Language) -
             .or_else(|| detect_line_ending(source.as_bytes()))
             .unwrap_or(LineEnding::Lf),
         tab: config.indent_style == Some(IndentStyle::Tab),
+        mode,
         semi: parse_bool_option(config, "semicolons").unwrap_or(true),
         trailing_comma: parse_bool_option(config, "trailing_comma").unwrap_or(true),
         arrow_parens: parse_bool_option(config, "arrow_parens").unwrap_or(false),
@@ -119,6 +131,14 @@ fn parse_bool_option(config: &FormatConfig, key: &str) -> Option<bool> {
         Some("false") => Some(false),
         _ => None,
     }
+}
+
+fn should_preserve_raw(node: &Node, ctx: &Ctx) -> bool {
+    ctx.mode == ExecutionMode::Editor && (node.has_error() || node.is_missing())
+}
+
+fn push_raw_node(node: &Node, src: &[u8], out: &mut String) {
+    out.push_str(node.utf8_text(src).unwrap());
 }
 
 pub fn ind(size: usize, depth: usize, tab: bool) -> String {
@@ -276,6 +296,11 @@ fn is_block_level(node: &Node) -> bool {
 // ---------------------------------------------------------------------------
 
 pub fn format_statement(node: &Node, src: &[u8], ctx: &Ctx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     match node.kind() {
         "lexical_declaration" => format_lexical_declaration(node, src, ctx, out, depth),
         "variable_declaration" => format_variable_declaration(node, src, ctx, out, depth),
@@ -659,6 +684,11 @@ fn format_class_member(node: &Node, src: &[u8], ctx: &Ctx, out: &mut String, dep
 // ---------------------------------------------------------------------------
 
 pub fn format_block(node: &Node, src: &[u8], ctx: &Ctx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     let prefix = &ind(ctx.indent, depth, ctx.tab);
     out.push('{');
 
@@ -1241,6 +1271,11 @@ fn format_comment(node: &Node, src: &[u8], ctx: &Ctx, out: &mut String, depth: u
 // ---------------------------------------------------------------------------
 
 pub fn format_expression(node: &Node, src: &[u8], ctx: &Ctx, out: &mut String, depth: usize) {
+    if should_preserve_raw(node, ctx) {
+        push_raw_node(node, src, out);
+        return;
+    }
+
     match node.kind() {
         "arrow_function" => format_arrow_function(node, src, ctx, out, depth),
         "function_expression" => format_function_expression(node, src, ctx, out, depth),
@@ -2346,20 +2381,44 @@ mod tests {
 
     fn fmt(input: &str) -> String {
         let config = FormatConfig::default();
-        format_source(input, &config, &tree_sitter_javascript::language()).unwrap()
+        format_source(
+            input,
+            &config,
+            &tree_sitter_javascript::language(),
+            ExecutionMode::Strict,
+        )
+        .unwrap()
     }
 
     fn fmt_with(config: FormatConfig, input: &str) -> String {
-        format_source(input, &config, &tree_sitter_javascript::language()).unwrap()
+        format_source(
+            input,
+            &config,
+            &tree_sitter_javascript::language(),
+            ExecutionMode::Strict,
+        )
+        .unwrap()
     }
 
     fn fmt_ts(input: &str) -> String {
         let config = FormatConfig::default();
-        format_source(input, &config, &tree_sitter_typescript::language_tsx()).unwrap()
+        format_source(
+            input,
+            &config,
+            &tree_sitter_typescript::language_tsx(),
+            ExecutionMode::Strict,
+        )
+        .unwrap()
     }
 
     fn fmt_ts_with(config: FormatConfig, input: &str) -> String {
-        format_source(input, &config, &tree_sitter_typescript::language_tsx()).unwrap()
+        format_source(
+            input,
+            &config,
+            &tree_sitter_typescript::language_tsx(),
+            ExecutionMode::Strict,
+        )
+        .unwrap()
     }
 
     fn ecma_config(options: &[(&str, &str)]) -> FormatConfig {

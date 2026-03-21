@@ -11,12 +11,12 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 anyhow.workspace = true
 reformat-api = { path = "../reformat-api" }
-reformat-plugin-css = { path = "../reformat-plugin-css" }
-reformat-plugin-html = { path = "../reformat-plugin-html" }
-reformat-plugin-javascript = { path = "../reformat-plugin-javascript" }
-reformat-plugin-less = { path = "../reformat-plugin-less" }
-reformat-plugin-scss = { path = "../reformat-plugin-scss" }
-reformat-plugin-typescript = { path = "../reformat-plugin-typescript" }
+reformat-plugin-css = { path = "../reformat-plugin-css", default-features = false }
+reformat-plugin-html = { path = "../reformat-plugin-html", default-features = false }
+reformat-plugin-javascript = { path = "../reformat-plugin-javascript", default-features = false }
+reformat-plugin-less = { path = "../reformat-plugin-less", default-features = false }
+reformat-plugin-scss = { path = "../reformat-plugin-scss", default-features = false }
+reformat-plugin-typescript = { path = "../reformat-plugin-typescript", default-features = false }
 serde_json.workspace = true
 tree-sitter.workspace = true
 

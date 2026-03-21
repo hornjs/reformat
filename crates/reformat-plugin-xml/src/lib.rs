@@ -1,12 +1,12 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
+use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{FormatConfig, Formatter, IndentStyle, Language, LineEnding};
 use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_api::formatter::config_from_options;
 
 pub struct XmlFormatter;
 
@@ -406,6 +406,7 @@ mod plugin_tests {
                     parent_task_id: None,
                     slot: None,
                     language: "xml".into(),
+                    mode: reformat_api::ExecutionMode::Strict,
                     filepath: Some("test.xml".into()),
                     source_ref: ContentRef {
                         content_id: 1,

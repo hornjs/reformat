@@ -19,12 +19,13 @@ const repoRoot = resolve(packageDir, "..", "..");
 const pluginTargetDir = join(
   repoRoot,
   "target",
-  "wasm32-unknown-unknown",
-  "debug",
+  "wasm32-wasip1",
+  "release",
 );
 const jsonPluginPath = join(pluginTargetDir, "reformat_plugin_json.wasm");
 const cliPath = join(packageDir, "cli.mjs");
 const stageNativePath = join(packageDir, "scripts", "stage-native.mjs");
+const buildScriptPath = join(repoRoot, "bin", "build");
 const expectedPath = join(repoRoot, "testdata", "test.json");
 
 function run(command, args, options = {}) {
@@ -44,15 +45,9 @@ function runNode(args, options = {}) {
 }
 
 function buildArtifacts() {
-  run("cargo", ["build", "-p", "reformat", "--release"]);
+  run(buildScriptPath, ["--native-only"]);
   if (!existsSync(jsonPluginPath)) {
-    run("cargo", [
-      "build",
-      "-p",
-      "reformat-plugin-json",
-      "--target",
-      "wasm32-unknown-unknown",
-    ]);
+    run(buildScriptPath, ["--wasm-only"]);
   }
   run(process.execPath, [stageNativePath], { cwd: packageDir });
 }
@@ -81,8 +76,8 @@ function testStdout(pluginDir, tempRoot, expected) {
 
   assert.equal(
     output,
-    `${expected}\n`,
-    "CLI stdout should match formatted testdata plus trailing newline",
+    expected,
+    "CLI stdout should match formatted testdata exactly",
   );
 }
 

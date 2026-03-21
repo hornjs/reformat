@@ -1,0 +1,52 @@
+{
+  "languages": {
+    "JavaScript": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "reformat",
+          "arguments": [
+            "--stdin",
+            "--stdin-filepath",
+            "{buffer_path}",
+            "--editor",
+            "--plugin-dir",
+            "./plugins"
+          ]
+        }
+      }
+    },
+    "TypeScript": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "reformat",
+          "arguments": [
+            "--stdin",
+            "--stdin-filepath",
+            "{buffer_path}",
+            "--editor",
+            "--plugin-dir",
+            "./plugins"
+          ]
+        }
+      }
+    },
+    "Vue.js": {
+      "format_on_save": "on",
+      "formatter": {
+        "external": {
+          "command": "reformat",
+          "arguments": [
+            "--stdin",
+            "--stdin-filepath",
+            "{buffer_path}",
+            "--editor",
+            "--plugin-dir",
+            "./plugins"
+          ]
+        }
+      }
+    }
+  }
+}

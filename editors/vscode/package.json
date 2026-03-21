@@ -1,0 +1,66 @@
+{
+  "name": "reformat",
+  "displayName": "Reformat",
+  "description": "VS Code formatter extension for the reformat CLI",
+  "version": "0.0.1",
+  "publisher": "hornjs",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:typescript",
+    "onLanguage:json",
+    "onLanguage:html",
+    "onLanguage:css",
+    "onLanguage:scss",
+    "onLanguage:less",
+    "onLanguage:vue",
+    "onLanguage:python",
+    "onLanguage:toml",
+    "onLanguage:yaml",
+    "onLanguage:ini"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Reformat",
+      "properties": {
+        "reformat.path": {
+          "type": "string",
+          "default": "reformat",
+          "description": "Path to the reformat CLI executable."
+        },
+        "reformat.pluginDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional plugin directories passed as repeated --plugin-dir arguments."
+        },
+        "reformat.pluginManifest": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to reformat-plugins.json."
+        },
+        "reformat.editorMode": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pass --editor so reformat preserves malformed fragments instead of failing the whole document."
+        },
+        "reformat.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional arguments appended to the reformat command."
+        }
+      }
+    }
+  }
+}

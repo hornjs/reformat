@@ -22,6 +22,13 @@ jobs:
             artifact_name: reformat-linux-x64
             binary_name: reformat
             staged_name: reformat-linux-x64
+          - runner: ubuntu-latest
+            label: linux-arm64
+            artifact_name: reformat-linux-arm64
+            binary_name: reformat
+            staged_name: reformat-linux-arm64
+            target: aarch64-unknown-linux-gnu
+            build_with_cross: true
           - runner: windows-latest
             label: windows-x64
             artifact_name: reformat-windows-x64
@@ -48,14 +55,35 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Add Rust target
+        if: ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Install cross
+        if: ${{ matrix.build_with_cross }}
+        run: cargo install cross --git https://github.com/cross-rs/cross
+
       - name: Build release binary
+        if: ${{ !matrix.build_with_cross && !matrix.target }}
         run: cargo build -p reformat --release
+
+      - name: Build release binary for target
+        if: ${{ !matrix.build_with_cross && matrix.target }}
+        run: cargo build -p reformat --release --target ${{ matrix.target }}
+
+      - name: Build release binary with cross
+        if: ${{ matrix.build_with_cross }}
+        run: cross build -p reformat --release --target ${{ matrix.target }}
 
       - name: Stage artifact
         shell: bash
         run: |
           mkdir -p dist
-          cp "target/release/${{ matrix.binary_name }}" "dist/${{ matrix.staged_name }}"
+          if [ -n "${{ matrix.target }}" ]; then
+            cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "dist/${{ matrix.staged_name }}"
+          else
+            cp "target/release/${{ matrix.binary_name }}" "dist/${{ matrix.staged_name }}"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -95,6 +123,7 @@ jobs:
         shell: bash
         run: |
           test -f packages/reformat/bin/reformat-linux-x64
+          test -f packages/reformat/bin/reformat-linux-arm64
           test -f packages/reformat/bin/reformat-windows-x64.exe
           test -f packages/reformat/bin/reformat-darwin-x64
           test -f packages/reformat/bin/reformat-darwin-arm64

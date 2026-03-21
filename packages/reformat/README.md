@@ -21,7 +21,10 @@
 npx reformat testdata/test.js --plugin-dir ./plugins
 bunx reformat --write testdata/test.js --plugin-dir ./plugins
 deno run -A npm:reformat --stdin --stdin-filepath testdata/test.js --plugin-dir ./plugins
+npx reformat --stdin --stdin-filepath testdata/test.js --editor --plugin-dir ./plugins
 ```
+
+如果要接编辑器，推荐统一走 `--stdin --stdin-filepath ... --editor`。`--editor` 会尽量格式化可确定部分，并保留语法错误片段原文。
 
 也可以通过项目级 `reformat-plugins.json` 声明本地插件目录：
 

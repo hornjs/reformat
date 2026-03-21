@@ -4,7 +4,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 
-WASM_TARGET=wasm32-unknown-unknown
+WASM_TARGET=wasm32-wasip1
 PLUGIN_OUT_DIR="$REPO_ROOT/plugins"
 BUILD_NATIVE=1
 BUILD_WASM=1
@@ -32,6 +32,29 @@ Usage: ./bin/build [--native-only | --wasm-only]
   --native-only  Build the native CLI and stage the npm launcher binary only.
   --wasm-only    Build wasm plugins and stage them into ./plugins only.
 EOF
+}
+
+configure_wasi_env() {
+  if [ "$WASM_TARGET" != "wasm32-wasip1" ]; then
+    return
+  fi
+
+  if [ -n "${CC_wasm32_wasip1:-}" ] || [ -n "${CFLAGS_wasm32_wasip1:-}" ]; then
+    return
+  fi
+
+  if command -v brew >/dev/null 2>&1; then
+    LLVM_PREFIX=$(brew --prefix llvm 2>/dev/null || true)
+    WASI_LIBC_PREFIX=$(brew --prefix wasi-libc 2>/dev/null || true)
+
+    if [ -n "$LLVM_PREFIX" ] && [ -n "$WASI_LIBC_PREFIX" ] && [ -x "$LLVM_PREFIX/bin/clang" ] && [ -d "$WASI_LIBC_PREFIX/share/wasi-sysroot" ]; then
+      export CC_wasm32_wasip1="$LLVM_PREFIX/bin/clang"
+      export AR_wasm32_wasip1="$LLVM_PREFIX/bin/llvm-ar"
+      export CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=$WASI_LIBC_PREFIX/share/wasi-sysroot"
+      echo "==> Using Homebrew WASI toolchain"
+      return
+    fi
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -66,26 +89,35 @@ if [ "$BUILD_NATIVE" -eq 1 ]; then
 fi
 
 if [ "$BUILD_WASM" -eq 1 ]; then
+  configure_wasi_env
   echo "==> Building wasm plugins"
-  set --
   for package in $PLUGIN_PACKAGES; do
-    set -- "$@" -p "$package"
-  done
-  if ! cargo build --target "$WASM_TARGET" --release "$@"; then
+    echo "   Compiling $package"
+    if cargo build --target "$WASM_TARGET" --release -p "$package"; then
+      continue
+    fi
     cat >&2 <<'EOF'
 
 Wasm plugin build failed.
 
-This workspace uses tree-sitter based plugins, so building for wasm32-unknown-unknown
+This workspace uses tree-sitter based plugins, so building for wasm32-wasip1
 also requires a working C cross-compilation environment. On the current machine the
 failure is typically:
 
   fatal error: 'stdio.h' file not found
 
-Make sure your wasm C toolchain/sysroot is configured before rerunning this script.
+If you are on macOS with Homebrew, install and expose:
+
+  brew install llvm wasi-libc
+
+Then either rerun this script, or export:
+
+  CC_wasm32_wasip1="$(brew --prefix llvm)/bin/clang"
+  AR_wasm32_wasip1="$(brew --prefix llvm)/bin/llvm-ar"
+  CFLAGS_wasm32_wasip1="--target=wasm32-wasip1 --sysroot=$(brew --prefix wasi-libc)/share/wasi-sysroot"
 EOF
     exit 1
-  fi
+  done
 
   echo "==> Staging wasm plugins into $PLUGIN_OUT_DIR"
   mkdir -p "$PLUGIN_OUT_DIR"

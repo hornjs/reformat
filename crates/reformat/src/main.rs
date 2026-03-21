@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
-use reformat_api::{UnknownPluginOptionMode, sanitize_plugin_options};
+use reformat_api::{ExecutionMode, UnknownPluginOptionMode, sanitize_plugin_options};
 use reformat_config::{
     PROJECT_PLUGIN_MANIFEST, WasmHostConfig, load_format_config, load_host_config_for_path,
 };
@@ -51,6 +51,10 @@ struct Cli {
     /// Treat unknown plugin options from .reformat as errors instead of warnings
     #[arg(long)]
     strict_config: bool,
+
+    /// Use editor-friendly formatting behavior for incomplete input
+    #[arg(long)]
+    editor: bool,
 }
 
 fn main() -> Result<()> {
@@ -89,6 +93,7 @@ fn main() -> Result<()> {
             source,
             filepath.as_ref().map(|path| path.display().to_string()),
             serde_json::Value::Null,
+            execution_mode(&cli),
         )?;
 
         io::stdout().write_all(&output.code)?;
@@ -107,6 +112,7 @@ fn main() -> Result<()> {
             source,
             Some(path.display().to_string()),
             serde_json::Value::Null,
+            execution_mode(&cli),
         )?;
 
         if cli.write {
@@ -159,6 +165,7 @@ fn print_runtime_config(
             Ok(serde_json::json!({
                 "filepath": path.as_ref().map(|path| path.display().to_string()),
                 "language": language,
+                "execution_mode": execution_mode(cli),
                 "host_config": host_config_json(&host_config),
                 "plugin_options": plugin_options,
                 "warnings": warnings,
@@ -169,6 +176,7 @@ fn print_runtime_config(
 
     let report = serde_json::json!({
         "runtime_settings": runtime_settings_json(settings),
+        "execution_mode": execution_mode(cli),
         "files": files,
     });
 
@@ -255,6 +263,14 @@ fn runtime_settings_json(settings: &TaskCenterSettings) -> serde_json::Value {
         "timeout_ms": settings.timeout_ms,
         "cache_dir": settings.cache_dir.as_ref().map(|path| path.display().to_string()),
     })
+}
+
+fn execution_mode(cli: &Cli) -> ExecutionMode {
+    if cli.editor {
+        ExecutionMode::Editor
+    } else {
+        ExecutionMode::Strict
+    }
 }
 
 fn host_config_json(config: &WasmHostConfig) -> serde_json::Value {

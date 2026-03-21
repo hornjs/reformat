@@ -1,13 +1,19 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
-use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{
     ColorCase, ColorFunctionNotation, CombinatorSpacing, FormatConfig, Formatter, IndentStyle,
-    Language, LineEnding, PropertySort, QuoteStyle,
+    LineEnding, PropertySort, QuoteStyle,
 };
+use reformat_api::ExecutionMode;
+
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::config_from_options;
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::Language;
+#[cfg(feature = "export-plugin")]
 use reformat_api::{
-    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
     PluginMetadata, PluginRequest, PluginResponse,
 };
 
@@ -121,7 +127,7 @@ impl Formatter for CssFormatter {
 
 fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_css::language())?;
+    parser.set_language(&tree_sitter_css::LANGUAGE.into())?;
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| anyhow!("Failed to parse CSS"))?;

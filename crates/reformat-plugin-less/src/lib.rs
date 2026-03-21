@@ -2,8 +2,13 @@ use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
 use reformat_api::ExecutionMode;
+use reformat_api::formatter::{FormatConfig, Formatter};
+
+#[cfg(feature = "export-plugin")]
 use reformat_api::formatter::config_from_options;
-use reformat_api::formatter::{FormatConfig, Formatter, Language};
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::Language;
+#[cfg(feature = "export-plugin")]
 use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,

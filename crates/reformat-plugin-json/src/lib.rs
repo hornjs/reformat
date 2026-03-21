@@ -102,7 +102,7 @@ fn format_with_language(
 ) -> Result<String> {
     let mut parser = Parser::new();
     match syntax {
-        JsonSyntax::Json => parser.set_language(&tree_sitter_json::language())?,
+        JsonSyntax::Json => parser.set_language(&tree_sitter_json::LANGUAGE.into())?,
         JsonSyntax::Json5 | JsonSyntax::Jsonc => parser.set_language(&json5_language::language())?,
     }
 

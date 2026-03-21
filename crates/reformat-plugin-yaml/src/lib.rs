@@ -102,7 +102,7 @@ impl Formatter for YamlFormatter {
 
 fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
         let mut parser = Parser::new();
-        parser.set_language(&tree_sitter_yaml::language())?;
+        parser.set_language(&tree_sitter_yaml::LANGUAGE.into())?;
         let tree = parser
             .parse(source, None)
             .ok_or_else(|| anyhow!("Failed to parse YAML"))?;
@@ -162,7 +162,7 @@ fn ind(size: usize, depth: usize, tab: bool) -> String {
 
 fn format_stream(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str(child.utf8_text(src).unwrap().trim());
             out.push_str(ctx.nl.as_str());
@@ -191,7 +191,7 @@ fn format_document(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
 
     // Check if the original document already starts with "---"
     let has_doc_start_marker = (0..node.child_count()).any(|i| {
-        let c = node.child(i).unwrap();
+        let c = node.child(i as u32).unwrap();
         c.kind() == "---"
     });
 
@@ -204,7 +204,7 @@ fn format_document(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
     let mut has_content = false;
 
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str(child.utf8_text(src).unwrap().trim());
             out.push_str(ctx.nl.as_str());
@@ -223,7 +223,7 @@ fn format_document(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
 
     // Check if the original has a "..." end marker
     let has_doc_end_marker = (0..node.child_count()).any(|i| {
-        let c = node.child(i).unwrap();
+        let c = node.child(i as u32).unwrap();
         c.kind() == "..."
     });
 
@@ -249,7 +249,7 @@ fn format_block_node(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String, d
     }
 
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str(&ind(ctx.indent, depth, ctx.tab));
             out.push_str(child.utf8_text(src).unwrap().trim());
@@ -291,7 +291,7 @@ fn format_block_mapping_unsorted(
     depth: usize,
 ) {
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str(&ind(ctx.indent, depth, ctx.tab));
             out.push_str(child.utf8_text(src).unwrap().trim());
@@ -320,7 +320,7 @@ fn format_block_mapping_sorted(
     let mut leading_comments: Vec<Node> = Vec::new();
 
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             // Comments before the first pair go first; otherwise attach to next pair
             leading_comments.push(child);
@@ -405,7 +405,7 @@ fn format_block_mapping_pair(
 
 fn has_child_anchor(node: &Node) -> bool {
     for i in 0..node.child_count() {
-        if let Some(child) = node.child(i) {
+        if let Some(child) = node.child(i as u32) {
             if child.kind() == "anchor" {
                 return true;
             }
@@ -416,7 +416,7 @@ fn has_child_anchor(node: &Node) -> bool {
 
 fn format_trailing_comment(node: &Node, src: &[u8], out: &mut String) {
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str("  ");
             out.push_str(child.utf8_text(src).unwrap().trim());
@@ -435,12 +435,12 @@ fn format_block_node_value(
 ) {
     // Check if block_node contains a block_scalar — output on same line
     let has_block_scalar = (0..value.child_count())
-        .any(|j| value.child(j).map_or(false, |c| c.kind() == "block_scalar"));
+        .any(|j| value.child(j as u32).map_or(false, |c| c.kind() == "block_scalar"));
 
     if has_block_scalar {
         out.push(' ');
         for j in 0..value.child_count() {
-            let vc = value.child(j).unwrap();
+            let vc = value.child(j as u32).unwrap();
             if vc.kind() == "block_scalar" {
                 out.push_str(vc.utf8_text(src).unwrap());
                 if !out.ends_with(ctx.nl.as_str()) {
@@ -459,7 +459,7 @@ fn format_block_node_value(
     if has_anchor {
         out.push(' ');
         for j in 0..value.child_count() {
-            let vc = value.child(j).unwrap();
+            let vc = value.child(j as u32).unwrap();
             if vc.kind() == "anchor" {
                 out.push_str(vc.utf8_text(src).unwrap());
                 break;
@@ -470,7 +470,7 @@ fn format_block_node_value(
 
     // Format nested structures
     for j in 0..value.child_count() {
-        let vc = value.child(j).unwrap();
+        let vc = value.child(j as u32).unwrap();
         if vc.is_extra() && vc.kind() == "comment" {
             out.push_str(&ind(ctx.indent, depth + 1, ctx.tab));
             out.push_str(vc.utf8_text(src).unwrap().trim());
@@ -493,7 +493,7 @@ fn format_block_node_value(
 
 fn format_block_sequence(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String, depth: usize) {
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() && child.kind() == "comment" {
             out.push_str(&ind(ctx.indent, depth, ctx.tab));
             out.push_str(child.utf8_text(src).unwrap().trim());
@@ -531,7 +531,7 @@ fn format_block_sequence_item(
                         let mapping = inner.unwrap();
                         let mut first = true;
                         for j in 0..mapping.child_count() {
-                            let mc = mapping.child(j).unwrap();
+                            let mc = mapping.child(j as u32).unwrap();
                             if mc.is_extra() && mc.kind() == "comment" {
                                 out.push_str(&ind(ctx.indent, depth + 1, ctx.tab));
                                 out.push_str(mc.utf8_text(src).unwrap().trim());
@@ -618,7 +618,7 @@ fn format_block_mapping_pair_inline(
 
 fn first_named_non_extra<'a>(node: &'a Node<'a>) -> Option<Node<'a>> {
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_named() && !child.is_extra() {
             return Some(child);
         }
@@ -683,7 +683,7 @@ fn normalise_quotes(kind: &str, text: &str, ctx: &YamlCtx) -> String {
 fn format_flow_node(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String) {
     // flow_node wraps the actual value
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() {
             continue;
         }
@@ -719,7 +719,7 @@ fn format_flow_sequence(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String
     // Collect items
     let mut items: Vec<String> = Vec::new();
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() {
             continue;
         }
@@ -770,7 +770,7 @@ fn format_flow_mapping(node: &Node, src: &[u8], ctx: &YamlCtx, out: &mut String)
     // Collect pairs
     let mut pairs: Vec<String> = Vec::new();
     for i in 0..node.child_count() {
-        let child = node.child(i).unwrap();
+        let child = node.child(i as u32).unwrap();
         if child.is_extra() {
             continue;
         }

@@ -1,9 +1,15 @@
 use anyhow::Result;
 
+use reformat_api::formatter::{FormatConfig, Formatter};
+use reformat_api::ExecutionMode;
+
+#[cfg(feature = "export-plugin")]
 use reformat_api::formatter::config_from_options;
-use reformat_api::formatter::{FormatConfig, Formatter, Language};
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::Language;
+#[cfg(feature = "export-plugin")]
 use reformat_api::{
-    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
     PluginMetadata, PluginRequest, PluginResponse,
 };
 use reformat_plugin_ecma as ecma;
@@ -15,7 +21,7 @@ impl Formatter for TypeScriptFormatter {
         ecma::format_source(
             source,
             config,
-            &tree_sitter_typescript::language_tsx(),
+            &tree_sitter_typescript::LANGUAGE_TSX.into(),
             ExecutionMode::Strict,
         )
     }
@@ -614,7 +620,7 @@ pub fn typescript_plugin_run(request: PluginRequest) -> PluginResponse {
     match ecma::format_source(
         source,
         &config,
-        &tree_sitter_typescript::language_tsx(),
+        &tree_sitter_typescript::LANGUAGE_TSX.into(),
         request.task.task.mode,
     ) {
         Ok(code) => PluginResponse::Done(FormatOutput::from(code)),

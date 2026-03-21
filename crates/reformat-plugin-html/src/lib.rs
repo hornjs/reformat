@@ -1,12 +1,18 @@
 use anyhow::{Result, anyhow};
 use tree_sitter::{Node, Parser};
 
-use reformat_api::formatter::config_from_options;
 use reformat_api::formatter::{
-    FormatConfig, Formatter, IndentStyle, Language, LineEnding, QuoteStyle,
+    FormatConfig, Formatter, IndentStyle, LineEnding, QuoteStyle,
 };
+use reformat_api::ExecutionMode;
+
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::config_from_options;
+#[cfg(feature = "export-plugin")]
+use reformat_api::formatter::Language;
+#[cfg(feature = "export-plugin")]
 use reformat_api::{
-    ExecutionMode, FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
+    FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError,
     PluginMetadata, PluginRequest, PluginResponse,
 };
 use unicode_width::UnicodeWidthStr;
@@ -115,7 +121,7 @@ impl Formatter for HtmlFormatter {
 
 fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_html::language())?;
+    parser.set_language(&tree_sitter_html::LANGUAGE.into())?;
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| anyhow!("Failed to parse HTML"))?;

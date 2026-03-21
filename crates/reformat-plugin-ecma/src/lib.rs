@@ -2384,7 +2384,7 @@ mod tests {
         format_source(
             input,
             &config,
-            &tree_sitter_javascript::language(),
+            &tree_sitter_javascript::LANGUAGE.into(),
             ExecutionMode::Strict,
         )
         .unwrap()
@@ -2394,7 +2394,7 @@ mod tests {
         format_source(
             input,
             &config,
-            &tree_sitter_javascript::language(),
+            &tree_sitter_javascript::LANGUAGE.into(),
             ExecutionMode::Strict,
         )
         .unwrap()

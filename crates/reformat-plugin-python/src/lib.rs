@@ -100,7 +100,7 @@ impl Formatter for PythonFormatter {
 
 fn format_with_mode(source: &str, config: &FormatConfig, mode: ExecutionMode) -> Result<String> {
     let mut parser = Parser::new();
-    parser.set_language(&tree_sitter_python::language())?;
+    parser.set_language(&tree_sitter_python::LANGUAGE.into())?;
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| anyhow!("Failed to parse Python"))?;

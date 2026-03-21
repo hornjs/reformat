@@ -9,6 +9,14 @@ pub const PLUGIN_API_VERSION: u32 = 1;
 pub type TaskId = u64;
 pub type ContentId = u64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    #[default]
+    Strict,
+    Editor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LanguageDescriptor {
     pub name: String,
@@ -60,6 +68,8 @@ pub struct FormatTask {
     pub parent_task_id: Option<TaskId>,
     pub slot: Option<String>,
     pub language: String,
+    #[serde(default)]
+    pub mode: ExecutionMode,
     pub filepath: Option<String>,
     pub source_ref: ContentRef,
     pub options: Value,
@@ -143,6 +153,10 @@ impl PluginError {
 }
 
 impl ResolvedTask {
+    pub fn is_editor_mode(&self) -> bool {
+        self.task.mode == ExecutionMode::Editor
+    }
+
     pub fn source_bytes(&self) -> &[u8] {
         &self.source
     }
@@ -193,6 +207,27 @@ pub const PLUGIN_METADATA_EXPORT: &str = "plugin_metadata";
 pub const PLUGIN_RUN_EXPORT: &str = "plugin_run";
 pub const PLUGIN_ALLOC_EXPORT: &str = "reformat_alloc";
 pub const PLUGIN_DEALLOC_EXPORT: &str = "reformat_dealloc";
+
+pub fn editor_fallback_response(
+    mode: ExecutionMode,
+    source: &str,
+    error_message: &str,
+) -> Option<PluginResponse> {
+    if mode != ExecutionMode::Editor || !is_syntax_error_message(error_message) {
+        return None;
+    }
+
+    let mut output = source.to_string();
+    if !output.ends_with('\n') {
+        output.push('\n');
+    }
+
+    Some(PluginResponse::Done(FormatOutput::from(output)))
+}
+
+fn is_syntax_error_message(message: &str) -> bool {
+    message.contains("contains syntax errors") || message.contains("Failed to parse")
+}
 
 fn encode_cbor<T: serde::Serialize>(value: &T, context: &'static str) -> anyhow::Result<Vec<u8>> {
     serde_cbor::to_vec(value).context(context)
@@ -259,7 +294,10 @@ pub fn sanitize_plugin_options(
         if options.is_null() {
             return Ok((Value::Null, Vec::new()));
         }
-        bail!("plugin options for `{}` must be a JSON object", metadata.name);
+        bail!(
+            "plugin options for `{}` must be a JSON object",
+            metadata.name
+        );
     };
 
     let supported = metadata
@@ -316,7 +354,11 @@ pub fn sanitize_plugin_options(
                 })?;
             }
             PluginOptionType::Enum => {
-                if !descriptor.accepted_values.iter().any(|candidate| candidate == value) {
+                if !descriptor
+                    .accepted_values
+                    .iter()
+                    .any(|candidate| candidate == value)
+                {
                     bail!(
                         "plugin option `{}` for `{}` must be one of: {}",
                         key,

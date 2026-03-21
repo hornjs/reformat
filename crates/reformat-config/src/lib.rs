@@ -111,10 +111,12 @@ impl WasmFormatConfig {
             self.plugin_options.insert(key.clone(), value.clone());
         }
         for (key, origin) in &other.common_option_origins {
-            self.common_option_origins.insert(key.clone(), origin.clone());
+            self.common_option_origins
+                .insert(key.clone(), origin.clone());
         }
         for (key, origin) in &other.plugin_option_origins {
-            self.plugin_option_origins.insert(key.clone(), origin.clone());
+            self.plugin_option_origins
+                .insert(key.clone(), origin.clone());
         }
     }
 
@@ -135,7 +137,10 @@ impl WasmFormatConfig {
         Value::Object(object)
     }
 
-    pub fn plugin_option_origins_for_language(&self, language: &str) -> BTreeMap<String, OptionOrigin> {
+    pub fn plugin_option_origins_for_language(
+        &self,
+        language: &str,
+    ) -> BTreeMap<String, OptionOrigin> {
         let prefix = format!("{language}_");
         let mut origins = BTreeMap::new();
 

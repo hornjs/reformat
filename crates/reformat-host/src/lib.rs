@@ -9,14 +9,15 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use reformat_api::{
-    ChildResult, ChildTaskSpec, ContentId, ContentRef, FormatOutput, FormatTask, Plugin,
+    ChildResult, ChildTaskSpec, ContentId, ContentRef, ExecutionMode, FormatOutput, FormatTask,
+    PLUGIN_ALLOC_EXPORT, PLUGIN_DEALLOC_EXPORT, PLUGIN_METADATA_EXPORT, PLUGIN_RUN_EXPORT, Plugin,
     PluginError, PluginMetadata, PluginRequest, PluginResponse, ResolvedTask, TaskId,
-    PLUGIN_ALLOC_EXPORT, PLUGIN_DEALLOC_EXPORT, PLUGIN_METADATA_EXPORT, PLUGIN_RUN_EXPORT,
     decode_metadata, decode_response, encode_request, unpack_abi_buffer, validate_plugin_options,
 };
 use reformat_config::{WasmHostConfig, default_plugin_dir};
 use sha2::{Digest, Sha256};
 use wasmtime::{Engine, Instance, Memory, Module, Store, TypedFunc};
+use wasmtime_wasi::{WasiCtxBuilder, p1::{self, WasiP1Ctx}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -68,7 +69,8 @@ impl PluginRegistry {
     }
 
     pub fn metadata_for_language(&self, language: &str) -> Option<PluginMetadata> {
-        self.plugin_for_language(language).map(|plugin| plugin.metadata())
+        self.plugin_for_language(language)
+            .map(|plugin| plugin.metadata())
     }
 
     pub fn language_for_extension(&self, ext: &str) -> Option<&str> {
@@ -308,6 +310,7 @@ impl TaskCenter {
         source: impl Into<Vec<u8>>,
         filepath: Option<String>,
         options: serde_json::Value,
+        mode: ExecutionMode,
     ) -> Result<FormatOutput> {
         let source_ref = self.insert_content(source);
         let task_id = self.alloc_task_id();
@@ -322,6 +325,7 @@ impl TaskCenter {
             parent_task_id: None,
             slot: None,
             language,
+            mode,
             filepath: filepath_value,
             source_ref,
             options,
@@ -380,7 +384,8 @@ impl TaskCenter {
                 }
                 PluginResponse::Spawn(spawn) => {
                     self.set_task_state(task.task_id, TaskState::WaitingChildren);
-                    child_results = self.run_child_tasks(task.task_id, spawn.children)?;
+                    child_results =
+                        self.run_child_tasks(task.task_id, task.mode, spawn.children)?;
                 }
             }
         }
@@ -389,24 +394,30 @@ impl TaskCenter {
     fn run_child_tasks(
         &self,
         parent_task_id: TaskId,
+        parent_mode: ExecutionMode,
         children: Vec<ChildTaskSpec>,
     ) -> Result<Vec<ChildResult>> {
         if let Some(pool) = &self.thread_pool {
             pool.install(|| {
                 children
                     .into_par_iter()
-                    .map(|spec| self.run_child_task(parent_task_id, spec))
+                    .map(|spec| self.run_child_task(parent_task_id, parent_mode, spec))
                     .collect::<Result<Vec<_>>>()
             })
         } else {
             children
                 .into_par_iter()
-                .map(|spec| self.run_child_task(parent_task_id, spec))
+                .map(|spec| self.run_child_task(parent_task_id, parent_mode, spec))
                 .collect::<Result<Vec<_>>>()
         }
     }
 
-    fn run_child_task(&self, parent_task_id: TaskId, spec: ChildTaskSpec) -> Result<ChildResult> {
+    fn run_child_task(
+        &self,
+        parent_task_id: TaskId,
+        parent_mode: ExecutionMode,
+        spec: ChildTaskSpec,
+    ) -> Result<ChildResult> {
         let child_task_id = self.alloc_task_id();
         let slot = spec.slot.clone();
         let source_ref = self.insert_content(spec.source);
@@ -419,6 +430,7 @@ impl TaskCenter {
             parent_task_id: Some(parent_task_id),
             slot: Some(slot.clone()),
             language: spec.language,
+            mode: parent_mode,
             filepath: spec.filepath,
             source_ref,
             options,
@@ -567,9 +579,8 @@ impl WasmPlugin {
     }
 
     fn load_metadata(engine: &Engine, module: &Module) -> Result<PluginMetadata> {
-        let mut store = Store::new(engine, ());
-        let instance =
-            Instance::new(&mut store, module, &[]).context("failed to instantiate wasm module")?;
+        let (mut store, instance) =
+            instantiate_wasi_plugin(engine, module).context("failed to instantiate wasm module")?;
         let guest = GuestPlugin::from_instance(&mut store, instance)?;
         let handle = guest
             .metadata
@@ -584,8 +595,7 @@ impl WasmPlugin {
         let request_bytes = encode_request(&request).context("failed to encode plugin request")?;
         let request_len =
             u32::try_from(request_bytes.len()).context("request too large for wasm ABI")?;
-        let mut store = Store::new(&self.engine, ());
-        let instance = Instance::new(&mut store, &self.module, &[])
+        let (mut store, instance) = instantiate_wasi_plugin(&self.engine, &self.module)
             .context("failed to instantiate wasm module")?;
         let guest = GuestPlugin::from_instance(&mut store, instance)?;
         let request_ptr = guest
@@ -626,6 +636,17 @@ impl Plugin for WasmPlugin {
     }
 }
 
+fn instantiate_wasi_plugin(engine: &Engine, module: &Module) -> Result<(Store<WasiP1Ctx>, Instance)> {
+    let mut linker = wasmtime::Linker::new(engine);
+    p1::add_to_linker_sync(&mut linker, |ctx| ctx).context("failed to add WASI imports to linker")?;
+    let wasi = WasiCtxBuilder::new().inherit_stdio().build_p1();
+    let mut store = Store::new(engine, wasi);
+    let instance = linker
+        .instantiate(&mut store, module)
+        .context("failed to instantiate module with WASI")?;
+    Ok((store, instance))
+}
+
 struct GuestPlugin {
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
@@ -635,7 +656,7 @@ struct GuestPlugin {
 }
 
 impl GuestPlugin {
-    fn from_instance(store: &mut Store<()>, instance: Instance) -> Result<Self> {
+    fn from_instance(store: &mut Store<WasiP1Ctx>, instance: Instance) -> Result<Self> {
         Ok(Self {
             memory: instance
                 .get_memory(&mut *store, "memory")
@@ -655,7 +676,7 @@ impl GuestPlugin {
         })
     }
 
-    fn read_owned_buffer(&self, store: &mut Store<()>, handle: u64) -> Result<Vec<u8>> {
+    fn read_owned_buffer(&self, store: &mut Store<WasiP1Ctx>, handle: u64) -> Result<Vec<u8>> {
         let (ptr, len) = unpack_abi_buffer(handle);
         let mut bytes = vec![0; len as usize];
         self.memory
@@ -703,6 +724,7 @@ fn cache_key(plugin: &dyn Plugin, request: &PluginRequest) -> Result<String> {
         "plugin_name": metadata.name,
         "plugin_version": metadata.version,
         "language": request.task.task.language,
+        "mode": request.task.task.mode,
         "filepath": request.task.task.filepath,
         "source": request.task.source,
         "options": request.task.task.options,
@@ -977,11 +999,15 @@ mod tests {
                 "<script>{\"ok\":true}</script>",
                 None,
                 serde_json::Value::Null,
+                ExecutionMode::Strict,
             )
             .unwrap();
 
         let tasks = center.tasks();
-        assert_eq!(output.code_utf8().unwrap(), "<script>json:{\"ok\":true}</script>");
+        assert_eq!(
+            output.code_utf8().unwrap(),
+            "<script>json:{\"ok\":true}</script>"
+        );
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[&1].state, TaskState::Completed);
         assert_eq!(tasks[&2].state, TaskState::Completed);
@@ -1008,7 +1034,13 @@ mod tests {
 
         let center = TaskCenter::new(registry);
         let output = center
-            .run_root("fanout", "root", None, serde_json::Value::Null)
+            .run_root(
+                "fanout",
+                "root",
+                None,
+                serde_json::Value::Null,
+                ExecutionMode::Strict,
+            )
             .unwrap();
 
         assert_eq!(output.code_utf8().unwrap(), "a,b");
@@ -1032,7 +1064,13 @@ mod tests {
         .unwrap();
 
         let error = center
-            .run_root("slow", "root", None, serde_json::Value::Null)
+            .run_root(
+                "slow",
+                "root",
+                None,
+                serde_json::Value::Null,
+                ExecutionMode::Strict,
+            )
             .unwrap_err()
             .to_string();
 
@@ -1062,10 +1100,22 @@ mod tests {
         .unwrap();
 
         let first = center
-            .run_root("counting", "same", None, serde_json::Value::Null)
+            .run_root(
+                "counting",
+                "same",
+                None,
+                serde_json::Value::Null,
+                ExecutionMode::Strict,
+            )
             .unwrap();
         let second = center
-            .run_root("counting", "same", None, serde_json::Value::Null)
+            .run_root(
+                "counting",
+                "same",
+                None,
+                serde_json::Value::Null,
+                ExecutionMode::Strict,
+            )
             .unwrap();
 
         assert_eq!(first.code_utf8().unwrap(), "counted:same");
@@ -1095,6 +1145,7 @@ mod tests {
                 serde_json::json!({
                     "options_override": "yes"
                 }),
+                ExecutionMode::Strict,
             )
             .unwrap();
 
@@ -1130,6 +1181,7 @@ mod tests {
                 "source",
                 Some("parent.txt".into()),
                 serde_json::Value::Null,
+                ExecutionMode::Strict,
             )
             .unwrap();
 
@@ -1157,6 +1209,7 @@ mod tests {
                 serde_json::json!({
                     "unknown_option": "x"
                 }),
+                ExecutionMode::Strict,
             )
             .unwrap_err()
             .to_string();
@@ -1167,7 +1220,7 @@ mod tests {
     #[test]
     fn wasm_plugin_loads_json_plugin_metadata_and_runs() {
         let wasm_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/wasm32-unknown-unknown/debug/reformat_plugin_json.wasm");
+            .join("../../target/wasm32-wasip1/debug/reformat_plugin_json.wasm");
 
         let Some(plugin) = load_test_wasm_plugin(&wasm_path) else {
             return;
@@ -1184,6 +1237,7 @@ mod tests {
                     parent_task_id: None,
                     slot: None,
                     language: "json".into(),
+                    mode: ExecutionMode::Strict,
                     filepath: Some("test.json".into()),
                     source_ref: ContentRef {
                         content_id: 1,
@@ -1209,7 +1263,7 @@ mod tests {
     #[test]
     fn task_center_runs_real_wasm_vue_plugin() {
         let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-unknown-unknown/debug");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip1/debug");
         let vue_wasm = root.join("reformat_plugin_vue.wasm");
 
         let Some(vue_plugin) = load_test_wasm_plugin(&vue_wasm) else {
@@ -1225,6 +1279,7 @@ mod tests {
             "<template><div><span /></div></template>",
             Some("component.vue".into()),
             serde_json::Value::Null,
+            ExecutionMode::Strict,
         ) else {
             return;
         };
@@ -1342,7 +1397,7 @@ mod tests {
 
     fn copy_wasm_plugins_to_temp_dir() -> Option<PathBuf> {
         let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-unknown-unknown/debug");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-wasip1/debug");
         let json_wasm = root.join("reformat_plugin_json.wasm");
         let vue_wasm = root.join("reformat_plugin_vue.wasm");
 
@@ -1352,10 +1407,8 @@ mod tests {
         }
 
         let unique = TEMP_DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let temp_dir = std::env::temp_dir().join(format!(
-            "reformat-host-{}-{unique}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("reformat-host-{}-{unique}", std::process::id()));
 
         fs::create_dir_all(&temp_dir).unwrap();
         fs::copy(&json_wasm, temp_dir.join("reformat_plugin_json.wasm")).unwrap();

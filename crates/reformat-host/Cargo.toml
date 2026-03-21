@@ -11,5 +11,6 @@ serde_json.workspace = true
 reformat-api = { path = "../reformat-api" }
 reformat-config = { path = "../reformat-config" }
 wasmtime = "38.0"
+wasmtime-wasi = "38.0"
 rayon = "1.11"
 sha2 = "0.10"

@@ -1,0 +1,117 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+
+WASM_TARGET=wasm32-unknown-unknown
+PLUGIN_OUT_DIR="$REPO_ROOT/plugins"
+BUILD_NATIVE=1
+BUILD_WASM=1
+
+PLUGIN_PACKAGES="
+reformat-plugin-json
+reformat-plugin-yaml
+reformat-plugin-toml
+reformat-plugin-ini
+reformat-plugin-python
+reformat-plugin-html
+reformat-plugin-xml
+reformat-plugin-css
+reformat-plugin-scss
+reformat-plugin-less
+reformat-plugin-javascript
+reformat-plugin-typescript
+reformat-plugin-vue
+"
+
+usage() {
+  cat <<'EOF'
+Usage: ./bin/build [--native-only | --wasm-only]
+
+  --native-only  Build the native CLI and stage the npm launcher binary only.
+  --wasm-only    Build wasm plugins and stage them into ./plugins only.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --native-only)
+      BUILD_WASM=0
+      ;;
+    --wasm-only)
+      BUILD_NATIVE=0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+if [ "$BUILD_NATIVE" -eq 0 ] && [ "$BUILD_WASM" -eq 0 ]; then
+  echo "Nothing to build" >&2
+  exit 1
+fi
+
+if [ "$BUILD_NATIVE" -eq 1 ]; then
+  echo "==> Building native CLI"
+  cargo build -p reformat --release
+fi
+
+if [ "$BUILD_WASM" -eq 1 ]; then
+  echo "==> Building wasm plugins"
+  set --
+  for package in $PLUGIN_PACKAGES; do
+    set -- "$@" -p "$package"
+  done
+  if ! cargo build --target "$WASM_TARGET" --release "$@"; then
+    cat >&2 <<'EOF'
+
+Wasm plugin build failed.
+
+This workspace uses tree-sitter based plugins, so building for wasm32-unknown-unknown
+also requires a working C cross-compilation environment. On the current machine the
+failure is typically:
+
+  fatal error: 'stdio.h' file not found
+
+Make sure your wasm C toolchain/sysroot is configured before rerunning this script.
+EOF
+    exit 1
+  fi
+
+  echo "==> Staging wasm plugins into $PLUGIN_OUT_DIR"
+  mkdir -p "$PLUGIN_OUT_DIR"
+  find "$PLUGIN_OUT_DIR" -type f -name '*.wasm' -delete
+
+  for package in $PLUGIN_PACKAGES; do
+    wasm_name=$(printf '%s' "$package" | tr '-' '_')
+    wasm_path="$REPO_ROOT/target/$WASM_TARGET/release/${wasm_name}.wasm"
+    if [ ! -f "$wasm_path" ]; then
+      echo "Missing wasm artifact: $wasm_path" >&2
+      exit 1
+    fi
+    cp "$wasm_path" "$PLUGIN_OUT_DIR/"
+  done
+fi
+
+if [ "$BUILD_NATIVE" -eq 1 ]; then
+  echo "==> Staging npm launcher binary"
+  node "$REPO_ROOT/packages/reformat/scripts/stage-native.mjs"
+fi
+
+echo "==> Build complete"
+if [ "$BUILD_NATIVE" -eq 1 ]; then
+  echo "CLI:      $REPO_ROOT/target/release/reformat"
+  echo "npm bin:  $REPO_ROOT/packages/reformat/bin"
+fi
+if [ "$BUILD_WASM" -eq 1 ]; then
+  echo "Plugins:  $PLUGIN_OUT_DIR"
+fi

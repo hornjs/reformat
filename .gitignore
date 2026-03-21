@@ -1,4 +1,5 @@
 /target
+plugins/
 draft.md
 docs/node_modules
 .claude/

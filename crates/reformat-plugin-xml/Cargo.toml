@@ -11,8 +11,6 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 anyhow.workspace = true
 reformat-api = { path = "../reformat-api" }
-reformat-formatter = { path = "../reformat-formatter" }
-reformat-runtime = { path = "../reformat-runtime" }
 serde_json.workspace = true
 tree-sitter.workspace = true
 

@@ -17,8 +17,6 @@ reformat-plugin-javascript = { path = "../reformat-plugin-javascript" }
 reformat-plugin-less = { path = "../reformat-plugin-less" }
 reformat-plugin-scss = { path = "../reformat-plugin-scss" }
 reformat-plugin-typescript = { path = "../reformat-plugin-typescript" }
-reformat-formatter = { path = "../reformat-formatter" }
-reformat-runtime = { path = "../reformat-runtime" }
 serde_json.workspace = true
 tree-sitter.workspace = true
 

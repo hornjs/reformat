@@ -7,7 +7,7 @@ use reformat_api::{
     PluginRequest, PluginResponse,
 };
 use reformat_plugin_css::{self as css, CssCtx};
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct LessFormatter;
 
@@ -655,6 +655,30 @@ mod tests {
 }
 
 pub fn less_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::enum_option("property_sort", &["alphabetical"]),
+        reformat_api::formatter::enum_option(
+            "selector_combinator_spacing",
+            &["always", "never"],
+        ),
+        reformat_api::formatter::enum_option("color_case", &["lower", "upper"]),
+        reformat_api::formatter::bool_option("hex_short"),
+        reformat_api::formatter::bool_option("newline_between_rules"),
+        reformat_api::formatter::bool_option("css_declaration_colon_space"),
+        reformat_api::formatter::bool_option("css_single_line_rule"),
+        reformat_api::formatter::bool_option("css_selector_list_newline"),
+        reformat_api::formatter::bool_option("css_value_list_newline"),
+        reformat_api::formatter::bool_option("css_function_paren_space"),
+        reformat_api::formatter::enum_option("css_quote_style", &["single", "double"]),
+        reformat_api::formatter::bool_option("css_no_eol_semicolon"),
+        reformat_api::formatter::enum_option(
+            "css_color_function_notation",
+            &["modern", "legacy"],
+        ),
+        reformat_api::formatter::bool_option("css_shorthand_property"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-less".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -663,22 +687,27 @@ pub fn less_plugin_metadata() -> PluginMetadata {
             name: "less".into(),
             extensions: vec!["less".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn less_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Less, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match LessFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match LessFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(less_plugin_metadata, less_plugin_run);
+reformat_api::export_plugin!(less_plugin_metadata, less_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -717,8 +746,9 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert!(output.code.contains("@c: red;"));
-                assert!(output.code.contains("color: @c;"));
+                let output = output.code_utf8().unwrap();
+                assert!(output.contains("@c: red;"));
+                assert!(output.contains("color: @c;"));
             }
             PluginResponse::Spawn(_) => panic!("less plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

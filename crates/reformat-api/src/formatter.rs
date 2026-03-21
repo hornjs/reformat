@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 
+use crate::{PluginOptionDescriptor, PluginOptionType};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {
     Lf,
@@ -185,6 +187,118 @@ pub trait Formatter {
     fn format(&self, source: &str, config: &FormatConfig) -> Result<String>;
 }
 
+pub fn common_option_descriptors() -> Vec<PluginOptionDescriptor> {
+    vec![
+        int_option("indent_size"),
+        enum_option("indent_style", &["space", "tab"]),
+        int_option("tab_width"),
+        enum_option("end_of_line", &["lf", "crlf"]),
+        bool_option("trim_trailing_whitespace"),
+        bool_option("insert_final_newline"),
+        int_option("max_line_length"),
+    ]
+}
+
+pub fn string_option(key: &str) -> PluginOptionDescriptor {
+    PluginOptionDescriptor {
+        key: key.into(),
+        value_type: PluginOptionType::String,
+        accepted_values: Vec::new(),
+    }
+}
+
+pub fn bool_option(key: &str) -> PluginOptionDescriptor {
+    PluginOptionDescriptor {
+        key: key.into(),
+        value_type: PluginOptionType::Boolean,
+        accepted_values: Vec::new(),
+    }
+}
+
+pub fn int_option(key: &str) -> PluginOptionDescriptor {
+    PluginOptionDescriptor {
+        key: key.into(),
+        value_type: PluginOptionType::Integer,
+        accepted_values: Vec::new(),
+    }
+}
+
+pub fn enum_option(key: &str, values: &[&str]) -> PluginOptionDescriptor {
+    PluginOptionDescriptor {
+        key: key.into(),
+        value_type: PluginOptionType::Enum,
+        accepted_values: values.iter().map(|value| (*value).to_string()).collect(),
+    }
+}
+
+pub fn config_from_options(
+    language: Language,
+    options: &serde_json::Value,
+) -> Result<FormatConfig, String> {
+    let mut config = language.defaults();
+
+    let Some(options) = options.as_object() else {
+        return Ok(config);
+    };
+
+    for (key, value) in options {
+        let value = value
+            .as_str()
+            .ok_or_else(|| format!("plugin option `{key}` must be a string"))?;
+
+        match key.as_str() {
+            "indent_size" => {
+                config.indent_size = Some(parse_usize(key, value)?);
+            }
+            "indent_style" => {
+                config.indent_style = Some(match value {
+                    "space" => IndentStyle::Space,
+                    "tab" => IndentStyle::Tab,
+                    _ => return Err(format!("invalid value for `{key}`: `{value}`")),
+                });
+            }
+            "tab_width" => {
+                config.tab_width = Some(parse_usize(key, value)?);
+            }
+            "end_of_line" => {
+                config.line_ending = Some(match value {
+                    "lf" => LineEnding::Lf,
+                    "crlf" => LineEnding::CrLf,
+                    _ => return Err(format!("invalid value for `{key}`: `{value}`")),
+                });
+            }
+            "trim_trailing_whitespace" => {
+                config.trim_trailing_whitespace = Some(parse_bool(key, value)?);
+            }
+            "insert_final_newline" => {
+                config.insert_final_newline = Some(parse_bool(key, value)?);
+            }
+            "max_line_length" => {
+                config.max_line_length = Some(parse_usize(key, value)?);
+            }
+            _ => {
+                config.set_language_option(key.clone(), value.to_string());
+            }
+        }
+    }
+
+    Ok(config)
+}
+
+fn parse_bool(key: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("invalid boolean value for `{key}`: `{value}`")),
+    }
+}
+
+fn parse_usize(key: &str, value: &str) -> Result<usize, String> {
+    value
+        .parse()
+        .map_err(|_| format!("invalid numeric value for `{key}`: `{value}`"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +400,20 @@ mod tests {
         assert_eq!(base.language_option("bracket_spacing"), Some("false"));
         assert_eq!(base.language_option("json_sort_keys"), Some("true"));
         assert_eq!(base.language_option("yaml_sort_keys"), Some("false"));
+    }
+
+    #[test]
+    fn config_from_options_applies_common_and_language_keys() {
+        let config = config_from_options(
+            Language::Json,
+            &serde_json::json!({
+                "indent_size": "4",
+                "json_sort_keys": "true"
+            }),
+        )
+        .unwrap();
+
+        assert_eq!(config.indent_size, Some(4));
+        assert_eq!(config.language_option("json_sort_keys"), Some("true"));
     }
 }

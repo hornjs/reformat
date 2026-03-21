@@ -6,7 +6,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct TomlFormatter;
 
@@ -796,6 +796,17 @@ mod tests {
 }
 
 pub fn toml_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::bool_option("toml_trailing_comma"),
+        reformat_api::formatter::bool_option("toml_sort_keys"),
+        reformat_api::formatter::bool_option("toml_inline_table_expand"),
+        reformat_api::formatter::bool_option("toml_array_auto_expand"),
+        reformat_api::formatter::bool_option("toml_array_auto_collapse"),
+        reformat_api::formatter::bool_option("toml_compact_arrays"),
+        reformat_api::formatter::bool_option("toml_blank_lines_between_tables"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-toml".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -804,22 +815,27 @@ pub fn toml_plugin_metadata() -> PluginMetadata {
             name: "toml".into(),
             extensions: vec!["toml".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn toml_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Toml, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match TomlFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match TomlFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(toml_plugin_metadata, toml_plugin_run);
+reformat_api::export_plugin!(toml_plugin_metadata, toml_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -864,7 +880,7 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(
-                    output.code,
+                    output.code_utf8().unwrap(),
                     "[package]\nedition = \"2021\"\nname = \"reformat\"\nversion = \"0.1.0\"\n"
                 );
             }

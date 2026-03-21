@@ -6,7 +6,7 @@ use reformat_api::{
     PluginRequest, PluginResponse,
 };
 use reformat_plugin_ecma as ecma;
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct TypeScriptFormatter;
 
@@ -559,6 +559,29 @@ mod tests {
 }
 
 pub fn typescript_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::bool_option("semicolons"),
+        reformat_api::formatter::bool_option("trailing_comma"),
+        reformat_api::formatter::bool_option("arrow_parens"),
+        reformat_api::formatter::enum_option("quote_style", &["single", "double"]),
+        reformat_api::formatter::bool_option("jsx_bracket_same_line"),
+        reformat_api::formatter::bool_option("bracket_spacing"),
+        reformat_api::formatter::bool_option("object_curly_newline"),
+        reformat_api::formatter::bool_option("array_bracket_newline"),
+        reformat_api::formatter::enum_option(
+            "quote_props",
+            &["as-needed", "consistent", "preserve"],
+        ),
+        reformat_api::formatter::bool_option("single_attribute_per_line"),
+        reformat_api::formatter::enum_option("operator_linebreak", &["before", "after"]),
+        reformat_api::formatter::enum_option(
+            "brace_style",
+            &["same-line", "next-line", "stroustrup"],
+        ),
+        reformat_api::formatter::bool_option("type_annotation_spacing"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-typescript".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -567,22 +590,27 @@ pub fn typescript_plugin_metadata() -> PluginMetadata {
             name: "typescript".into(),
             extensions: vec!["ts".into(), "tsx".into(), "flow".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn typescript_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::TypeScript, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match TypeScriptFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match TypeScriptFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(typescript_plugin_metadata, typescript_plugin_run);
+reformat_api::export_plugin!(typescript_plugin_metadata, typescript_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -627,7 +655,7 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(
-                    output.code,
+                    output.code_utf8().unwrap(),
                     "function f(x:number):number {\n    return x;\n}\n"
                 );
             }

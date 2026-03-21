@@ -92,6 +92,14 @@ impl WasmHostConfig {
 pub struct WasmFormatConfig {
     pub common_options: BTreeMap<String, String>,
     pub plugin_options: BTreeMap<String, String>,
+    pub common_option_origins: BTreeMap<String, OptionOrigin>,
+    pub plugin_option_origins: BTreeMap<String, OptionOrigin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionOrigin {
+    pub config_path: PathBuf,
+    pub pattern: String,
 }
 
 impl WasmFormatConfig {
@@ -101,6 +109,12 @@ impl WasmFormatConfig {
         }
         for (key, value) in &other.plugin_options {
             self.plugin_options.insert(key.clone(), value.clone());
+        }
+        for (key, origin) in &other.common_option_origins {
+            self.common_option_origins.insert(key.clone(), origin.clone());
+        }
+        for (key, origin) in &other.plugin_option_origins {
+            self.plugin_option_origins.insert(key.clone(), origin.clone());
         }
     }
 
@@ -120,6 +134,23 @@ impl WasmFormatConfig {
 
         Value::Object(object)
     }
+
+    pub fn plugin_option_origins_for_language(&self, language: &str) -> BTreeMap<String, OptionOrigin> {
+        let prefix = format!("{language}_");
+        let mut origins = BTreeMap::new();
+
+        for (key, origin) in &self.common_option_origins {
+            origins.insert(key.clone(), origin.clone());
+        }
+
+        for (key, origin) in &self.plugin_option_origins {
+            if key.starts_with(&prefix) {
+                origins.insert(key.clone(), origin.clone());
+            }
+        }
+
+        origins
+    }
 }
 
 pub fn load_format_config(file_path: &Path, language: &str) -> Result<WasmFormatConfig> {
@@ -135,7 +166,11 @@ pub fn load_format_config(file_path: &Path, language: &str) -> Result<WasmFormat
 
         for section in &rf.sections {
             if matches_glob(&rel_path, file_name, &section.pattern) {
-                let section_config = apply_properties(&section.properties)?;
+                let section_config = apply_properties(
+                    &section.properties,
+                    config_path.to_path_buf(),
+                    section.pattern.clone(),
+                )?;
                 config.merge(&section_config);
             }
         }
@@ -143,8 +178,14 @@ pub fn load_format_config(file_path: &Path, language: &str) -> Result<WasmFormat
 
     Ok(WasmFormatConfig {
         common_options: config.common_options,
+        common_option_origins: config.common_option_origins,
         plugin_options: config
             .plugin_options
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(&format!("{language}_")))
+            .collect(),
+        plugin_option_origins: config
+            .plugin_option_origins
             .into_iter()
             .filter(|(key, _)| key.starts_with(&format!("{language}_")))
             .collect(),
@@ -171,7 +212,7 @@ pub fn load_host_config_for_path(file_path: &Path) -> Result<WasmHostConfig> {
 
 fn validate_sections(sections: &[Section]) -> Result<()> {
     for section in sections {
-        let _ = apply_properties(&section.properties)?;
+        let _ = apply_properties(&section.properties, PathBuf::new(), section.pattern.clone())?;
     }
 
     Ok(())
@@ -353,12 +394,23 @@ fn apply_host_property(key: &str, value: &str, config: &mut WasmHostConfig) -> R
     }
 }
 
-fn apply_properties(properties: &[(String, String)]) -> Result<WasmFormatConfig> {
+fn apply_properties(
+    properties: &[(String, String)],
+    config_path: PathBuf,
+    pattern: String,
+) -> Result<WasmFormatConfig> {
     let mut config = WasmFormatConfig::default();
+    let origin = OptionOrigin {
+        config_path,
+        pattern,
+    };
 
     for (key, value) in properties {
         if is_common_option_key(key) {
             config.common_options.insert(key.clone(), value.clone());
+            config
+                .common_option_origins
+                .insert(key.clone(), origin.clone());
             continue;
         }
         if !is_plugin_option_key(key) {
@@ -367,6 +419,9 @@ fn apply_properties(properties: &[(String, String)]) -> Result<WasmFormatConfig>
             ));
         }
         config.plugin_options.insert(key.clone(), value.clone());
+        config
+            .plugin_option_origins
+            .insert(key.clone(), origin.clone());
     }
 
     Ok(config)
@@ -636,6 +691,8 @@ mod tests {
                 ("vue_block_spacing".into(), "true".into()),
                 ("json_sort_keys".into(), "false".into()),
             ]),
+            common_option_origins: BTreeMap::new(),
+            plugin_option_origins: BTreeMap::new(),
         };
 
         assert_eq!(
@@ -645,5 +702,36 @@ mod tests {
                 "vue_block_spacing": "true"
             })
         );
+    }
+
+    #[test]
+    fn load_format_config_tracks_option_origin_for_last_matching_section() {
+        let temp_dir = std::env::temp_dir().join("reformat-option-origin-test");
+        let root = temp_dir.join("root");
+        let child = root.join("child");
+        fs::create_dir_all(&child).unwrap();
+
+        let root_config = root.join(".reformat");
+        fs::write(&root_config, "[**/*.vue]\nvue_block_spacing = false\n").unwrap();
+
+        let child_config = child.join(".reformat");
+        fs::write(
+            &child_config,
+            "root = true\n[component.vue]\nvue_block_spacing = true\n",
+        )
+        .unwrap();
+
+        let file = child.join("component.vue");
+        fs::write(&file, "<template/>").unwrap();
+
+        let resolved = load_format_config(&file, "vue").unwrap();
+        let origins = resolved.plugin_option_origins_for_language("vue");
+        let origin = origins.get("vue_block_spacing").unwrap();
+
+        assert_eq!(
+            fs::canonicalize(&origin.config_path).unwrap(),
+            fs::canonicalize(&child_config).unwrap()
+        );
+        assert_eq!(origin.pattern, "component.vue");
     }
 }

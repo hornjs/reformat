@@ -6,7 +6,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct YamlFormatter;
 
@@ -1274,6 +1274,21 @@ mod tests {
 }
 
 pub fn yaml_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::enum_option(
+            "yaml_quote_style",
+            &["single", "double", "plain", "preserve"],
+        ),
+        reformat_api::formatter::bool_option("yaml_bracket_spacing"),
+        reformat_api::formatter::bool_option("yaml_trailing_comma"),
+        reformat_api::formatter::bool_option("yaml_sort_keys"),
+        reformat_api::formatter::bool_option("yaml_flow_sequence"),
+        reformat_api::formatter::bool_option("yaml_flow_mapping"),
+        reformat_api::formatter::bool_option("yaml_document_start"),
+        reformat_api::formatter::bool_option("yaml_document_end"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-yaml".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -1282,22 +1297,27 @@ pub fn yaml_plugin_metadata() -> PluginMetadata {
             name: "yaml".into(),
             extensions: vec!["yaml".into(), "yml".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn yaml_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Yaml, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match YamlFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match YamlFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(yaml_plugin_metadata, yaml_plugin_run);
+reformat_api::export_plugin!(yaml_plugin_metadata, yaml_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -1341,7 +1361,7 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "a:\n    b: 'x'\n");
+                assert_eq!(output.code_utf8().unwrap(), "a:\n    b: 'x'\n");
             }
             PluginResponse::Spawn(_) => panic!("yaml plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

@@ -5,7 +5,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct IniFormatter;
 
@@ -471,6 +471,15 @@ mod tests {
 }
 
 pub fn ini_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::bool_option("ini_space_around_equals"),
+        reformat_api::formatter::bool_option("ini_sort_sections"),
+        reformat_api::formatter::bool_option("ini_sort_keys"),
+        reformat_api::formatter::int_option("ini_blank_lines_between_sections"),
+        reformat_api::formatter::enum_option("ini_comment_style", &["semicolon", "hash"]),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-ini".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -479,22 +488,27 @@ pub fn ini_plugin_metadata() -> PluginMetadata {
             name: "ini".into(),
             extensions: vec!["ini".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn ini_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Ini, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match IniFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match IniFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(ini_plugin_metadata, ini_plugin_run);
+reformat_api::export_plugin!(ini_plugin_metadata, ini_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -536,7 +550,7 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "a=1\n");
+                assert_eq!(output.code_utf8().unwrap(), "a=1\n");
             }
             PluginResponse::Spawn(_) => panic!("ini plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

@@ -1,11 +1,12 @@
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
+use reformat_api::{UnknownPluginOptionMode, sanitize_plugin_options};
 use reformat_config::{
     PROJECT_PLUGIN_MANIFEST, WasmHostConfig, load_format_config, load_host_config_for_path,
 };
@@ -46,6 +47,10 @@ struct Cli {
     /// Print resolved runtime and plugin config instead of formatting
     #[arg(long)]
     show_runtime_config: bool,
+
+    /// Treat unknown plugin options from .reformat as errors instead of warnings
+    #[arg(long)]
+    strict_config: bool,
 }
 
 fn main() -> Result<()> {
@@ -55,6 +60,8 @@ fn main() -> Result<()> {
         print_runtime_config(&cli, &registry, &settings)?;
         return Ok(());
     }
+
+    validate_resolved_config(&cli, &registry)?;
 
     let task_center = TaskCenter::new_with_settings_and_option_resolver(
         registry,
@@ -84,7 +91,7 @@ fn main() -> Result<()> {
             serde_json::Value::Null,
         )?;
 
-        print!("{}", output.code);
+        io::stdout().write_all(&output.code)?;
         return Ok(());
     }
 
@@ -109,8 +116,8 @@ fn main() -> Result<()> {
             if input_paths.len() > 1 {
                 println!("==> {} <==", path.display());
             }
-            print!("{}", output.code);
-            if !output.code.ends_with('\n') {
+            io::stdout().write_all(&output.code)?;
+            if !output.code.ends_with(b"\n") {
                 println!();
             }
         }
@@ -142,18 +149,20 @@ fn print_runtime_config(
                 .map(load_host_config_for_path)
                 .transpose()?
                 .unwrap_or_default();
-            let plugin_options = path
+            let (plugin_options, warnings) = path
                 .as_deref()
-                .map(|path| load_format_config(path, &language))
+                .map(|path| resolve_plugin_options_for_cli(cli, registry, path, &language))
                 .transpose()?
-                .map(|config| config.plugin_options_for_language(&language))
-                .unwrap_or(serde_json::Value::Null);
+                .unwrap_or((serde_json::Value::Null, Vec::new()));
+            let plugin_metadata = registry.metadata_for_language(&language);
 
             Ok(serde_json::json!({
                 "filepath": path.as_ref().map(|path| path.display().to_string()),
                 "language": language,
                 "host_config": host_config_json(&host_config),
                 "plugin_options": plugin_options,
+                "warnings": warnings,
+                "plugin_metadata": plugin_metadata.as_ref().map(plugin_metadata_json),
             }))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -168,6 +177,76 @@ fn print_runtime_config(
         serde_json::to_string_pretty(&report).context("failed to encode runtime config report")?
     );
     Ok(())
+}
+
+fn validate_resolved_config(cli: &Cli, registry: &PluginRegistry) -> Result<()> {
+    if cli.stdin {
+        if let Some(path) = cli.stdin_filepath.as_deref() {
+            let language = language_for_input(registry, cli.language.clone(), Some(path))?;
+            let _ = resolve_plugin_options_for_cli(cli, registry, path, &language)?;
+        }
+        return Ok(());
+    }
+
+    for path in collect_input_paths(&cli.paths, registry)? {
+        let language = language_for_input(registry, cli.language.clone(), Some(&path))?;
+        let _ = resolve_plugin_options_for_cli(cli, registry, &path, &language)?;
+    }
+
+    Ok(())
+}
+
+fn resolve_plugin_options_for_cli(
+    cli: &Cli,
+    registry: &PluginRegistry,
+    path: &Path,
+    language: &str,
+) -> Result<(serde_json::Value, Vec<String>)> {
+    let resolved = load_format_config(path, language)?;
+    let options = resolved.plugin_options_for_language(language);
+    let origins = resolved.plugin_option_origins_for_language(language);
+    let metadata = registry
+        .metadata_for_language(language)
+        .ok_or_else(|| anyhow!("no plugin registered for language {}", language))?;
+    let mode = if cli.strict_config {
+        UnknownPluginOptionMode::Error
+    } else {
+        UnknownPluginOptionMode::Warn
+    };
+    let (sanitized, warnings) = sanitize_plugin_options(&metadata, &options, mode)
+        .with_context(|| format!("invalid .reformat options for language `{language}`"))?;
+    let warnings = warnings
+        .into_iter()
+        .map(|warning| {
+            let value_suffix = options
+                .as_object()
+                .and_then(|object| object.get(&warning.key))
+                .and_then(|value| value.as_str())
+                .map(|value| format!(" (value: `{value}`)"))
+                .unwrap_or_default();
+            if let Some(origin) = origins.get(&warning.key) {
+                let config_path = if origin.config_path.as_os_str().is_empty() {
+                    ".reformat".to_string()
+                } else {
+                    origin.config_path.display().to_string()
+                };
+                format!(
+                    "{} [{}]: {}{}",
+                    config_path, origin.pattern, warning.message, value_suffix
+                )
+            } else {
+                format!("{}{}", warning.message, value_suffix)
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for warning in &warnings {
+        if !cli.show_runtime_config {
+            eprintln!("warning: {warning}");
+        }
+    }
+
+    Ok((sanitized, warnings))
 }
 
 fn runtime_settings_json(settings: &TaskCenterSettings) -> serde_json::Value {
@@ -193,6 +272,23 @@ fn host_config_json(config: &WasmHostConfig) -> serde_json::Value {
         "parallelism": config.parallelism,
         "timeout_ms": config.timeout_ms,
         "cache_dir": config.cache_dir.as_ref().map(|path| path.display().to_string()),
+    })
+}
+
+fn plugin_metadata_json(metadata: &reformat_api::PluginMetadata) -> serde_json::Value {
+    serde_json::json!({
+        "name": metadata.name,
+        "version": metadata.version,
+        "api_version": metadata.api_version,
+        "languages": metadata.languages.iter().map(|language| serde_json::json!({
+            "name": language.name,
+            "extensions": language.extensions,
+        })).collect::<Vec<_>>(),
+        "supported_options": metadata.supported_options.iter().map(|option| serde_json::json!({
+            "key": option.key,
+            "value_type": option.value_type,
+            "accepted_values": option.accepted_values,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -353,7 +449,8 @@ fn read_stdin() -> Result<String> {
 mod tests {
     use super::*;
     use reformat_api::{
-        LanguageDescriptor, PLUGIN_API_VERSION, PluginMetadata, PluginRequest, PluginResponse,
+        LanguageDescriptor, PLUGIN_API_VERSION, Plugin, PluginMetadata, PluginOptionDescriptor,
+        PluginOptionType, PluginRequest, PluginResponse,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -364,7 +461,7 @@ mod tests {
         extensions: &'static [&'static str],
     }
 
-    impl reformat_host::Plugin for TestPlugin {
+    impl Plugin for TestPlugin {
         fn metadata(&self) -> PluginMetadata {
             PluginMetadata {
                 name: format!("test-{}", self.language),
@@ -374,6 +471,7 @@ mod tests {
                     name: self.language.into(),
                     extensions: self.extensions.iter().map(|ext| (*ext).into()).collect(),
                 }],
+                supported_options: Vec::new(),
             }
         }
 
@@ -463,6 +561,42 @@ mod tests {
                 "parallelism": 4,
                 "timeout_ms": 250,
                 "cache_dir": "/tmp/reformat-cache",
+            })
+        );
+    }
+
+    #[test]
+    fn plugin_metadata_json_includes_supported_options() {
+        let metadata = PluginMetadata {
+            name: "test-json".into(),
+            version: "0.0.1".into(),
+            api_version: PLUGIN_API_VERSION,
+            languages: vec![LanguageDescriptor {
+                name: "json".into(),
+                extensions: vec!["json".into()],
+            }],
+            supported_options: vec![PluginOptionDescriptor {
+                key: "json_sort_keys".into(),
+                value_type: PluginOptionType::Boolean,
+                accepted_values: Vec::new(),
+            }],
+        };
+
+        assert_eq!(
+            plugin_metadata_json(&metadata),
+            serde_json::json!({
+                "name": "test-json",
+                "version": "0.0.1",
+                "api_version": PLUGIN_API_VERSION,
+                "languages": [{
+                    "name": "json",
+                    "extensions": ["json"],
+                }],
+                "supported_options": [{
+                    "key": "json_sort_keys",
+                    "value_type": "boolean",
+                    "accepted_values": [],
+                }],
             })
         );
     }

@@ -8,7 +8,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct PythonFormatter;
 
@@ -1701,6 +1701,16 @@ mod tests {
 }
 
 pub fn python_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::enum_option("python_quote_style", &["single", "double"]),
+        reformat_api::formatter::bool_option("python_trailing_comma"),
+        reformat_api::formatter::bool_option("python_magic_trailing_comma"),
+        reformat_api::formatter::int_option("python_blank_lines_after_imports"),
+        reformat_api::formatter::int_option("python_blank_lines_between_methods"),
+        reformat_api::formatter::int_option("python_blank_lines_between_top_level"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-python".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -1709,22 +1719,27 @@ pub fn python_plugin_metadata() -> PluginMetadata {
             name: "python".into(),
             extensions: vec!["py".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn python_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Python, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match PythonFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match PythonFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(python_plugin_metadata, python_plugin_run);
+reformat_api::export_plugin!(python_plugin_metadata, python_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -1767,7 +1782,7 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "x = 'hello'\n");
+                assert_eq!(output.code_utf8().unwrap(), "x = 'hello'\n");
             }
             PluginResponse::Spawn(_) => panic!("python plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

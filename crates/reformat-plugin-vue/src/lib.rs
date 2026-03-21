@@ -7,7 +7,7 @@ use reformat_api::{
     PluginRequest, PluginResponse,
 };
 use reformat_plugin_css::CssFormatter;
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 use reformat_plugin_html::HtmlFormatter;
 use reformat_plugin_javascript::JavaScriptFormatter;
 use reformat_plugin_less::LessFormatter;
@@ -634,6 +634,16 @@ mod tests {
 }
 
 pub fn vue_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::enum_option(
+            "vue_component_order",
+            &["template-first", "script-first"],
+        ),
+        reformat_api::formatter::bool_option("vue_indent_script_and_style"),
+        reformat_api::formatter::bool_option("vue_block_spacing"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-vue".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -642,22 +652,27 @@ pub fn vue_plugin_metadata() -> PluginMetadata {
             name: "vue".into(),
             extensions: vec!["vue".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn vue_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Vue, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match VueFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match VueFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(vue_plugin_metadata, vue_plugin_run);
+reformat_api::export_plugin!(vue_plugin_metadata, vue_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -702,7 +717,7 @@ mod plugin_tests {
         match response {
             PluginResponse::Done(output) => {
                 assert_eq!(
-                    output.code,
+                    output.code_utf8().unwrap(),
                     "<template>\n    <div>\n        <span />\n    </div>\n</template>\n"
                 );
             }

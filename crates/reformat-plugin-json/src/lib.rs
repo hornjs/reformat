@@ -6,7 +6,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct JsonFormatter;
 pub struct Json5Formatter;
@@ -557,6 +557,13 @@ fn make_indent(indent_size: usize, depth: usize, tab: bool) -> String {
 }
 
 pub fn json_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::bool_option("json_trailing_comma"),
+        reformat_api::formatter::bool_option("json_sort_keys"),
+        reformat_api::formatter::int_option("json_single_line_threshold"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-json".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -575,16 +582,21 @@ pub fn json_plugin_metadata() -> PluginMetadata {
                 extensions: vec!["jsonc".into()],
             },
         ],
+        supported_options,
     }
 }
 
 pub fn json_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     match format_json(
-        &request.task.source,
+        source,
         &request.task.task.language,
         &request.task.task.options,
     ) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error)),
     }
 }
@@ -612,7 +624,7 @@ fn format_json(
     result.map_err(|error| error.to_string())
 }
 
-reformat_runtime::export_plugin!(json_plugin_metadata, json_plugin_run);
+reformat_api::export_plugin!(json_plugin_metadata, json_plugin_run);
 
 #[cfg(test)]
 mod tests {
@@ -1012,7 +1024,7 @@ mod tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "{\n  \"b\": 2,\n  \"a\": 1\n}\n");
+                assert_eq!(output.code_utf8().unwrap(), "{\n  \"b\": 2,\n  \"a\": 1\n}\n");
             }
             PluginResponse::Spawn(_) => panic!("json plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
@@ -1046,7 +1058,7 @@ mod tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "{\n    \"a\": 1,\n    \"b\": 2\n}\n");
+                assert_eq!(output.code_utf8().unwrap(), "{\n    \"a\": 1,\n    \"b\": 2\n}\n");
             }
             PluginResponse::Spawn(_) => panic!("json plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

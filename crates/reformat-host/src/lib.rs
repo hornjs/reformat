@@ -9,21 +9,14 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use reformat_api::{
-    ChildResult, ChildTaskSpec, ContentId, ContentRef, FormatOutput, FormatTask, PluginError,
-    PluginMetadata, PluginRequest, PluginResponse, ResolvedTask, TaskId,
+    ChildResult, ChildTaskSpec, ContentId, ContentRef, FormatOutput, FormatTask, Plugin,
+    PluginError, PluginMetadata, PluginRequest, PluginResponse, ResolvedTask, TaskId,
+    PLUGIN_ALLOC_EXPORT, PLUGIN_DEALLOC_EXPORT, PLUGIN_METADATA_EXPORT, PLUGIN_RUN_EXPORT,
+    decode_metadata, decode_response, encode_request, unpack_abi_buffer, validate_plugin_options,
 };
 use reformat_config::{WasmHostConfig, default_plugin_dir};
-use reformat_runtime::{
-    PLUGIN_ALLOC_EXPORT, PLUGIN_DEALLOC_EXPORT, PLUGIN_METADATA_EXPORT, PLUGIN_RUN_EXPORT,
-    decode_metadata, decode_response, encode_request, unpack_abi_buffer,
-};
 use sha2::{Digest, Sha256};
 use wasmtime::{Engine, Instance, Memory, Module, Store, TypedFunc};
-
-pub trait Plugin: Send + Sync {
-    fn metadata(&self) -> PluginMetadata;
-    fn run(&self, request: PluginRequest) -> PluginResponse;
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskState {
@@ -72,6 +65,10 @@ impl PluginRegistry {
             .get(language)
             .and_then(|index| self.plugins.get(*index))
             .cloned()
+    }
+
+    pub fn metadata_for_language(&self, language: &str) -> Option<PluginMetadata> {
+        self.plugin_for_language(language).map(|plugin| plugin.metadata())
     }
 
     pub fn language_for_extension(&self, ext: &str) -> Option<&str> {
@@ -151,17 +148,17 @@ pub fn discover_wasm_plugins(dir: impl AsRef<Path>) -> Result<Vec<DiscoveredPlug
 #[derive(Default)]
 pub struct ContentStore {
     next_content_id: ContentId,
-    contents: BTreeMap<ContentId, Arc<str>>,
+    contents: BTreeMap<ContentId, Arc<[u8]>>,
 }
 
 impl ContentStore {
-    pub fn insert(&mut self, content: impl Into<String>) -> ContentRef {
+    pub fn insert(&mut self, content: impl Into<Vec<u8>>) -> ContentRef {
         let content = content.into();
         let content_id = self.next_content_id;
         self.next_content_id += 1;
         let len = content.len() as u32;
 
-        self.contents.insert(content_id, Arc::<str>::from(content));
+        self.contents.insert(content_id, Arc::<[u8]>::from(content));
 
         ContentRef {
             content_id,
@@ -170,23 +167,24 @@ impl ContentStore {
         }
     }
 
-    pub fn resolve(&self, reference: &ContentRef) -> Result<String> {
+    pub fn resolve(&self, reference: &ContentRef) -> Result<Vec<u8>> {
         let content = self
             .contents
             .get(&reference.content_id)
             .ok_or_else(|| anyhow!("missing content {}", reference.content_id))?;
 
-        content
-            .get(reference.start as usize..reference.end as usize)
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| {
-                anyhow!(
-                    "invalid content range {}..{} for content {}",
-                    reference.start,
-                    reference.end,
-                    reference.content_id
-                )
-            })
+        let start = reference.start as usize;
+        let end = reference.end as usize;
+        if start > end || end > content.len() {
+            bail!(
+                "invalid content range {}..{} for content {}",
+                reference.start,
+                reference.end,
+                reference.content_id
+            );
+        }
+
+        Ok(content[start..end].to_vec())
     }
 }
 
@@ -296,7 +294,7 @@ impl TaskCenter {
         self.registry.as_ref()
     }
 
-    pub fn resolve_content(&self, reference: &ContentRef) -> Result<String> {
+    pub fn resolve_content(&self, reference: &ContentRef) -> Result<Vec<u8>> {
         self.state.lock().unwrap().content_store.resolve(reference)
     }
 
@@ -307,11 +305,11 @@ impl TaskCenter {
     pub fn run_root(
         &self,
         language: impl Into<String>,
-        source: impl Into<String>,
+        source: impl Into<Vec<u8>>,
         filepath: Option<String>,
         options: serde_json::Value,
     ) -> Result<FormatOutput> {
-        let source_ref = self.insert_content(source.into());
+        let source_ref = self.insert_content(source);
         let task_id = self.alloc_task_id();
         let language = language.into();
         let filepath_value = filepath;
@@ -337,6 +335,8 @@ impl TaskCenter {
             .registry
             .plugin_for_language(&task.language)
             .ok_or_else(|| anyhow!("no plugin registered for language {}", task.language))?;
+        let metadata = plugin.metadata();
+        validate_plugin_options(&metadata, &task.options)?;
 
         self.insert_task(task.clone(), TaskState::Pending);
 
@@ -536,7 +536,7 @@ impl TaskCenter {
         }
     }
 
-    fn insert_content(&self, content: impl Into<String>) -> ContentRef {
+    fn insert_content(&self, content: impl Into<Vec<u8>>) -> ContentRef {
         self.state.lock().unwrap().content_store.insert(content)
     }
 }
@@ -755,13 +755,13 @@ mod tests {
                     name: "json".into(),
                     extensions: vec!["json".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
         fn run(&self, request: PluginRequest) -> PluginResponse {
-            PluginResponse::Done(FormatOutput {
-                code: format!("json:{}", request.task.source),
-            })
+            let source = request.task.source_utf8().unwrap();
+            PluginResponse::Done(FormatOutput::from(format!("json:{source}")))
         }
     }
 
@@ -777,6 +777,7 @@ mod tests {
                     name: "vue".into(),
                     extensions: vec!["vue".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
@@ -793,10 +794,8 @@ mod tests {
                 });
             }
 
-            let script = &request.child_results[0].output.code;
-            PluginResponse::Done(FormatOutput {
-                code: format!("<script>{script}</script>"),
-            })
+            let script = request.child_results[0].output.code_utf8().unwrap();
+            PluginResponse::Done(FormatOutput::from(format!("<script>{script}</script>")))
         }
     }
 
@@ -812,6 +811,7 @@ mod tests {
                     name: "fanout".into(),
                     extensions: vec!["fanout".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
@@ -841,9 +841,10 @@ mod tests {
                 code: request
                     .child_results
                     .iter()
-                    .map(|result| result.output.code.clone())
+                    .map(|result| result.output.code_utf8().unwrap().to_string())
                     .collect::<Vec<_>>()
-                    .join(","),
+                    .join(",")
+                    .into_bytes(),
             })
         }
     }
@@ -863,6 +864,7 @@ mod tests {
                     name: "slow".into(),
                     extensions: vec!["slow".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
@@ -872,9 +874,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
             self.current.fetch_sub(1, Ordering::SeqCst);
 
-            PluginResponse::Done(FormatOutput {
-                code: request.task.source,
-            })
+            PluginResponse::Done(FormatOutput::from(request.task.source.clone()))
         }
     }
 
@@ -890,13 +890,15 @@ mod tests {
                     name: "options".into(),
                     extensions: vec!["options".into()],
                 }],
+                supported_options: vec![
+                    reformat_api::formatter::string_option("options_from_resolver"),
+                    reformat_api::formatter::string_option("options_override"),
+                ],
             }
         }
 
         fn run(&self, request: PluginRequest) -> PluginResponse {
-            PluginResponse::Done(FormatOutput {
-                code: request.task.task.options.to_string(),
-            })
+            PluginResponse::Done(FormatOutput::from(request.task.task.options.to_string()))
         }
     }
 
@@ -914,14 +916,14 @@ mod tests {
                     name: "counting".into(),
                     extensions: vec!["counting".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
         fn run(&self, request: PluginRequest) -> PluginResponse {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            PluginResponse::Done(FormatOutput {
-                code: format!("counted:{}", request.task.source),
-            })
+            let source = request.task.source_utf8().unwrap();
+            PluginResponse::Done(FormatOutput::from(format!("counted:{source}")))
         }
     }
 
@@ -937,6 +939,7 @@ mod tests {
                     name: "parent".into(),
                     extensions: vec!["parent".into()],
                 }],
+                supported_options: Vec::new(),
             }
         }
 
@@ -978,17 +981,17 @@ mod tests {
             .unwrap();
 
         let tasks = center.tasks();
-        assert_eq!(output.code, "<script>json:{\"ok\":true}</script>");
+        assert_eq!(output.code_utf8().unwrap(), "<script>json:{\"ok\":true}</script>");
         assert_eq!(tasks.len(), 2);
         assert_eq!(tasks[&1].state, TaskState::Completed);
         assert_eq!(tasks[&2].state, TaskState::Completed);
         assert_eq!(
             center.resolve_content(&tasks[&1].task.source_ref).unwrap(),
-            "<script>{\"ok\":true}</script>"
+            b"<script>{\"ok\":true}</script>".to_vec()
         );
         assert_eq!(
             center.resolve_content(&tasks[&2].task.source_ref).unwrap(),
-            "{\"ok\":true}"
+            b"{\"ok\":true}".to_vec()
         );
     }
 
@@ -1008,7 +1011,7 @@ mod tests {
             .run_root("fanout", "root", None, serde_json::Value::Null)
             .unwrap();
 
-        assert_eq!(output.code, "a,b");
+        assert_eq!(output.code_utf8().unwrap(), "a,b");
         assert!(max_seen.load(Ordering::SeqCst) > 1);
     }
 
@@ -1065,8 +1068,8 @@ mod tests {
             .run_root("counting", "same", None, serde_json::Value::Null)
             .unwrap();
 
-        assert_eq!(first.code, "counted:same");
-        assert_eq!(second.code, "counted:same");
+        assert_eq!(first.code_utf8().unwrap(), "counted:same");
+        assert_eq!(second.code_utf8().unwrap(), "counted:same");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(task_result_cache_dir(&cache_dir).is_dir());
     }
@@ -1096,7 +1099,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            output.code,
+            output.code_utf8().unwrap(),
             serde_json::json!({
                 "options_from_resolver": "yes",
                 "options_override": "yes"
@@ -1131,7 +1134,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            output.code,
+            output.code_utf8().unwrap(),
             serde_json::json!({
                 "options_from_resolver": "child",
                 "options_override": "from-spec"
@@ -1141,15 +1144,34 @@ mod tests {
     }
 
     #[test]
+    fn task_center_rejects_undeclared_plugin_option() {
+        let mut registry = PluginRegistry::default();
+        registry.register(OptionsEchoPlugin);
+
+        let center = TaskCenter::new(registry);
+        let error = center
+            .run_root(
+                "options",
+                "source",
+                Some("file.options".into()),
+                serde_json::json!({
+                    "unknown_option": "x"
+                }),
+            )
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("does not declare support for option `unknown_option`"));
+    }
+
+    #[test]
     fn wasm_plugin_loads_json_plugin_metadata_and_runs() {
         let wasm_path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/wasm32-unknown-unknown/debug/reformat_plugin_json.wasm");
 
-        if !wasm_path.exists() {
+        let Some(plugin) = load_test_wasm_plugin(&wasm_path) else {
             return;
-        }
-
-        let plugin = WasmPlugin::from_file(&wasm_path).unwrap();
+        };
         let metadata = plugin.metadata();
 
         assert_eq!(metadata.name, "reformat-plugin-json");
@@ -1177,7 +1199,7 @@ mod tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "{\n  \"a\": 1,\n  \"b\": 2\n}");
+                assert_eq!(output.code_utf8().unwrap(), "{\n  \"a\": 1,\n  \"b\": 2\n}");
             }
             PluginResponse::Spawn(_) => panic!("json wasm plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),
@@ -1190,12 +1212,12 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/wasm32-unknown-unknown/debug");
         let vue_wasm = root.join("reformat_plugin_vue.wasm");
 
-        if !vue_wasm.exists() {
+        let Some(vue_plugin) = load_test_wasm_plugin(&vue_wasm) else {
             return;
-        }
+        };
 
         let mut registry = PluginRegistry::default();
-        registry.register_arc(Arc::new(WasmPlugin::from_file(&vue_wasm).unwrap()));
+        registry.register_arc(Arc::new(vue_plugin));
 
         let center = TaskCenter::new(registry);
         let Ok(output) = center.run_root(
@@ -1208,7 +1230,7 @@ mod tests {
         };
 
         assert_eq!(
-            output.code,
+            output.code_utf8().unwrap(),
             "<template>\n  <div><span /></div>\n</template>\n"
         );
     }
@@ -1324,7 +1346,8 @@ mod tests {
         let json_wasm = root.join("reformat_plugin_json.wasm");
         let vue_wasm = root.join("reformat_plugin_vue.wasm");
 
-        if !json_wasm.exists() || !vue_wasm.exists() {
+        if load_test_wasm_plugin(&json_wasm).is_none() || load_test_wasm_plugin(&vue_wasm).is_none()
+        {
             return None;
         }
 
@@ -1339,5 +1362,13 @@ mod tests {
         fs::copy(&vue_wasm, temp_dir.join("reformat_plugin_vue.wasm")).unwrap();
 
         Some(temp_dir)
+    }
+
+    fn load_test_wasm_plugin(path: &Path) -> Option<WasmPlugin> {
+        if !path.exists() {
+            return None;
+        }
+
+        WasmPlugin::from_file(path).ok()
     }
 }

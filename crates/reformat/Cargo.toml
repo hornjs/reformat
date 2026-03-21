@@ -9,8 +9,6 @@ authors.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+reformat-api = { path = "../reformat-api" }
 reformat-config = { path = "../reformat-config" }
 reformat-host = { path = "../reformat-host" }
-
-[dev-dependencies]
-reformat-api = { path = "../reformat-api" }

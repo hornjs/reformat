@@ -6,7 +6,7 @@ use reformat_api::{
     FormatOutput, LanguageDescriptor, PLUGIN_API_VERSION, PluginError, PluginMetadata,
     PluginRequest, PluginResponse,
 };
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct XmlFormatter;
 
@@ -339,6 +339,21 @@ mod tests {
 }
 
 pub fn xml_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::enum_option("html_void_style", &["self-closing", "no-close"]),
+        reformat_api::formatter::enum_option("html_quote_style", &["single", "double"]),
+        reformat_api::formatter::bool_option("html_sort_attributes"),
+        reformat_api::formatter::bool_option("html_indent_inner"),
+        reformat_api::formatter::bool_option("html_indent_script_style"),
+        reformat_api::formatter::bool_option("html_single_line_element"),
+        reformat_api::formatter::bool_option("html_self_closing_tag"),
+        reformat_api::formatter::bool_option("html_blank_line_between_blocks"),
+        reformat_api::formatter::int_option("html_max_attributes_per_line"),
+        reformat_api::formatter::enum_option("html_attribute_wrap", &["auto", "always", "never"]),
+        reformat_api::formatter::int_option("html_attribute_wrap_threshold"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-xml".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -347,22 +362,27 @@ pub fn xml_plugin_metadata() -> PluginMetadata {
             name: "xml".into(),
             extensions: vec!["xml".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn xml_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::Html, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match XmlFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match XmlFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(xml_plugin_metadata, xml_plugin_run);
+reformat_api::export_plugin!(xml_plugin_metadata, xml_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -403,7 +423,7 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "<root>\n  <a/>\n</root>\n");
+                assert_eq!(output.code_utf8().unwrap(), "<root>\n  <a/>\n</root>\n");
             }
             PluginResponse::Spawn(_) => panic!("xml plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

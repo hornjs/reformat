@@ -12,7 +12,5 @@ crate-type = ["rlib", "cdylib"]
 anyhow.workspace = true
 reformat-api = { path = "../reformat-api" }
 reformat-plugin-ecma = { path = "../reformat-plugin-ecma" }
-reformat-formatter = { path = "../reformat-formatter" }
-reformat-runtime = { path = "../reformat-runtime" }
 serde_json.workspace = true
 tree-sitter-typescript.workspace = true

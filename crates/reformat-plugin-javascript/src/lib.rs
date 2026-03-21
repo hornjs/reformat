@@ -6,7 +6,7 @@ use reformat_api::{
     PluginRequest, PluginResponse,
 };
 use reformat_plugin_ecma as ecma;
-use reformat_formatter::config_from_options;
+use reformat_api::formatter::config_from_options;
 
 pub struct JavaScriptFormatter;
 
@@ -501,6 +501,29 @@ mod tests {
 }
 
 pub fn javascript_plugin_metadata() -> PluginMetadata {
+    let mut supported_options = reformat_api::formatter::common_option_descriptors();
+    supported_options.extend([
+        reformat_api::formatter::bool_option("semicolons"),
+        reformat_api::formatter::bool_option("trailing_comma"),
+        reformat_api::formatter::bool_option("arrow_parens"),
+        reformat_api::formatter::enum_option("quote_style", &["single", "double"]),
+        reformat_api::formatter::bool_option("jsx_bracket_same_line"),
+        reformat_api::formatter::bool_option("bracket_spacing"),
+        reformat_api::formatter::bool_option("object_curly_newline"),
+        reformat_api::formatter::bool_option("array_bracket_newline"),
+        reformat_api::formatter::enum_option(
+            "quote_props",
+            &["as-needed", "consistent", "preserve"],
+        ),
+        reformat_api::formatter::bool_option("single_attribute_per_line"),
+        reformat_api::formatter::enum_option("operator_linebreak", &["before", "after"]),
+        reformat_api::formatter::enum_option(
+            "brace_style",
+            &["same-line", "next-line", "stroustrup"],
+        ),
+        reformat_api::formatter::bool_option("type_annotation_spacing"),
+    ]);
+
     PluginMetadata {
         name: "reformat-plugin-javascript".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -509,22 +532,27 @@ pub fn javascript_plugin_metadata() -> PluginMetadata {
             name: "javascript".into(),
             extensions: vec!["js".into(), "mjs".into(), "cjs".into(), "jsx".into()],
         }],
+        supported_options,
     }
 }
 
 pub fn javascript_plugin_run(request: PluginRequest) -> PluginResponse {
+    let source = match request.task.source_utf8() {
+        Ok(source) => source,
+        Err(error) => return PluginResponse::Error(error),
+    };
     let config = match config_from_options(Language::JavaScript, &request.task.task.options) {
         Ok(config) => config,
         Err(error) => return PluginResponse::Error(PluginError::new(error)),
     };
 
-    match JavaScriptFormatter.format(&request.task.source, &config) {
-        Ok(code) => PluginResponse::Done(FormatOutput { code }),
+    match JavaScriptFormatter.format(source, &config) {
+        Ok(code) => PluginResponse::Done(FormatOutput::from(code)),
         Err(error) => PluginResponse::Error(PluginError::new(error.to_string())),
     }
 }
 
-reformat_runtime::export_plugin!(javascript_plugin_metadata, javascript_plugin_run);
+reformat_api::export_plugin!(javascript_plugin_metadata, javascript_plugin_run);
 
 #[cfg(test)]
 mod plugin_tests {
@@ -571,7 +599,7 @@ mod plugin_tests {
 
         match response {
             PluginResponse::Done(output) => {
-                assert_eq!(output.code, "if (x) {\n    console.log(x)\n}\n");
+                assert_eq!(output.code_utf8().unwrap(), "if (x) {\n    console.log(x)\n}\n");
             }
             PluginResponse::Spawn(_) => panic!("javascript plugin should not spawn child tasks"),
             PluginResponse::Error(error) => panic!("unexpected plugin error: {}", error.message),

@@ -66,7 +66,7 @@
   - 项目清单
   - 宿主插件来源配置
   - `.reformat` 继承链与前缀化插件键解析
-- `crates/reformat-runtime`
+- `crates/reformat-api` 持有 ABI 与插件协议
   - wasm 运行时封装
   - 宿主与 wasm 之间的字节桥接
 - `crates/reformat-plugin-json`
@@ -522,7 +522,7 @@ GitHub 插件仓库更适合承担：
 
 - 新建 `reformat-api`
 - 新建 `reformat-host`
-- 新建 `reformat-runtime`
+- 将 ABI 导出与协议编解码放进 `reformat-api`
 - 只实现内存内调用和本地 wasm 加载
 
 ### 阶段 2：叶子插件验证

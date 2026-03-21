@@ -15,7 +15,15 @@ Reformat 是一个基于 wasm 插件运行时的多语言代码格式化器。�
 
 ## 快速开始
 
-先准备本地插件目录或项目级 `reformat-plugins.json`，再运行：
+先构建原生 CLI 和本地插件，再准备项目级 `reformat-plugins.json`：
+
+```bash
+./bin/build --native-only
+# 如果本机已配置 wasm C toolchain，也可以直接：
+./bin/build
+```
+
+然后运行：
 
 ```bash
 cargo run -p reformat -- testdata/test.js --plugin-dir ./plugins
@@ -59,6 +67,9 @@ vue_block_spacing = true
 
 ## 常用命令
 
+- 一键构建：`./bin/build`
+- 仅构建原生 CLI：`./bin/build --native-only`
+- 仅构建 wasm 插件：`./bin/build --wasm-only`
 - 构建 CLI：`cargo build -p reformat`
 - 快速检查：`cargo check`
 - 运行测试：`cargo test --workspace`
@@ -79,4 +90,5 @@ vue_block_spacing = true
 
 - 语法错误输入会返回错误，不做容错格式化
 - 当前插件来源只支持本地目录和本地 wasm 文件
+- `./bin/build` 的 wasm 阶段依赖本机 wasm C toolchain；未配置时可先用 `./bin/build --native-only`
 - 文档描述以当前实现为准，不把路线图当作已支持能力

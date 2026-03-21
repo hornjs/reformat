@@ -7,6 +7,9 @@
 - `testdata/` 存放示例输入（如 `test.json`、`test.js`、`test.css`），用于手动验证。
 
 ## 构建、测试与开发命令
+- `./bin/build` — 一键构建原生 CLI、wasm 插件并 stage npm launcher。
+- `./bin/build --native-only` — 仅构建原生 CLI 并 stage npm launcher；适用于本机尚未配置 wasm C toolchain 的情况。
+- `./bin/build --wasm-only` — 仅构建 wasm 插件并复制到仓库根目录 `plugins/`。
 - `cargo check` — 快速编译检查工作区。
 - `cargo build -p reformat` — 构建 CLI crate。
 - `cargo test --workspace` — 运行 workspace 内的单元测试。
